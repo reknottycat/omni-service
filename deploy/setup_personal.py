@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -148,6 +149,46 @@ def ensure_sdk(tools, wheelhouse=None):
         raise SetupError(str(exc)) from None
 
 
+def verify_app_directory(root):
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+            or root.resolve(strict=True) != root):
+        raise SetupError("团队目录必须为当前用户专用且不可为符号链接。")
+
+
+def check_telegram_app(target, validate):
+    if not target.exists() and not target.is_symlink():
+        return "missing"
+    validate(target)
+    return "ready"
+
+
+def store_telegram_app(target, validate):
+    from omni_service.telegram_tdlib import _validate_application, private_input
+
+    if check_telegram_app(target, validate) == "ready":
+        return
+    app_id = private_input("Telegram App api_id（隐藏输入）: ")
+    if not isinstance(app_id, str) or not app_id.isascii() or not app_id.isdecimal() or len(app_id) > 10:
+        raise SetupError("Telegram App api_id 无效。")
+    app_hash = private_input("Telegram App api_hash（隐藏输入）: ")
+    api_id, api_hash = _validate_application(int(app_id), app_hash)
+    persist_telegram_app(target, api_id, api_hash)
+
+
+def persist_telegram_app(target, api_id, api_hash):
+    with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            json.dump({"api_id": api_id, "api_hash": api_hash}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            # Publish the complete validated file only if no file already exists.
+            os.link(staged, target, follow_symlinks=False)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) == 2 and argv[0] == "--probe-tdlib":
@@ -163,7 +204,10 @@ def main(argv=None):
         setup, options = setup[:i], setup[i + 1:]
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("team")
-    parser.add_argument("action", choices=("prepare", "register-feishu", "configure", "check-feishu-scopes"))
+    parser.add_argument("action", choices=("prepare", "register-feishu", "configure", "check-feishu-scopes",
+                                           "telegram-app-store", "telegram-app-status", "telegram-app-enroll"))
+    parser.add_argument("--create-telegram-app", action="store_true",
+                        help="明确允许在官方开发者后台登记一个 OmniService 应用（已存在则不改）")
     parser.add_argument("--tdlib-source", type=Path, help="可选：用固定校验的官方源码包离线构建 TDLib")
     parser.add_argument("--bundle", type=Path, help="此架构的完整依赖发行包；使用时不下载 Python/CLI/TDLib")
     parser.add_argument("--bundle-sha256", help="从可信发布渠道取得的发行包 SHA256")
@@ -172,25 +216,62 @@ def main(argv=None):
     args = parser.parse_args(setup)
     if any(x.split("=", 1)[0] in ("--config", "--secrets-file", "--tdlib-library") for x in options):
         parser.error("接入入口使用本实例固定配置、凭据文件和已验证的 TDLib")
+<<<<<<< HEAD
     if args.action == "prepare" and options:
         parser.error("prepare 不接受接入参数")
     if bool(args.bundle) != bool(args.bundle_sha256) or (args.bundle and args.tdlib_source):
         parser.error("--bundle 必须同时提供 --bundle-sha256，且不能与 --tdlib-source 混用")
     if not 1 <= args.jobs <= 16:
         parser.error("--jobs 必须为 1 到 16")
+=======
+    if args.create_telegram_app and args.action != "telegram-app-enroll":
+        parser.error("--create-telegram-app 仅用于 telegram-app-enroll")
+    if args.action in ("prepare", "telegram-app-store", "telegram-app-status", "telegram-app-enroll") and options:
+        parser.error("此操作不接受接入参数")
+>>>>>>> origin/codex/telegram-single-scan-operator
     os.umask(0o077)
     sys.path.insert(0, str(ROOT / "src"))
     from omni_service.models import ChannelError
     from omni_service.onboarding import _setup_lock
     from omni_service.onboarding_tools import ensure_lark_cli
+<<<<<<< HEAD
     from dependency_bundle import unpack_bundle, BundleError
+=======
+    from omni_service.telegram_tdlib import application_credentials
+>>>>>>> origin/codex/telegram-single-scan-operator
     try:
         if sys.version_info[:2] != (3, 12) or sys.implementation.name != "cpython":
             raise SetupError("当前固定依赖集需要 CPython 3.12。")
         xdg = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
         if not xdg.is_absolute():
             raise SetupError("XDG 配置目录必须是绝对路径。")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", args.team):
+            raise SetupError("团队名请使用小写英文、数字和连字符。")
+        root = xdg / "omni-service" / args.team
+        if args.action in ("telegram-app-store", "telegram-app-status", "telegram-app-enroll"):
+            verify_app_directory(root)
+            target = root / "telegram-application.json"
+            if args.action == "telegram-app-status":
+                status = check_telegram_app(target, application_credentials)
+                print(json.dumps({"telegram_application": status,
+                                  "scope": "local_format_only", "login_started": False}))
+                return 0 if status == "ready" else 1
+            with _setup_lock(root / ".dependencies.lock"):
+                if args.action == "telegram-app-enroll":
+                    if check_telegram_app(target, application_credentials) == "missing":
+                        from omni_service.telegram_developer import enroll
+                        from omni_service.telegram_tdlib import private_input
+                        phone = private_input("Telegram 开发者账号手机号（隐藏输入）: ").strip()
+                        api_id, api_hash = enroll(
+                            phone, lambda: private_input("开发者后台本次验证码（隐藏输入）: ").strip(),
+                            create=args.create_telegram_app)
+                        persist_telegram_app(target, api_id, api_hash)
+                else:
+                    store_telegram_app(target, application_credentials)
+            print("Telegram 开发者应用凭据可用。未发起登录或绑定。")
+            return 0
         installer = ROOT / "deploy" / "install_personal.py"
+<<<<<<< HEAD
         root = xdg / "omni-service" / args.team
         # Validate an offline bundle before creating any deployment files.
         bundle_context = unpack_bundle(args.bundle, args.bundle_sha256) if args.bundle else nullcontext((None, None))
@@ -224,9 +305,23 @@ def main(argv=None):
             # Create the first unit only after the private SDK is available.
             # Existing units (including user-customized drafts) are never changed.
             _run((py, "-I", "-B", installer, args.team, "--no-start"), limit=90)
+=======
+        _run((sys.executable, "-I", installer, args.team, "--no-start"), limit=60)
+        with _setup_lock(root / ".dependencies.lock"):
+            tools = ensure_lark_cli(root)
+            py = ensure_sdk(tools)
+            if args.action in ("prepare", "configure"):
+                ensure_tdlib(tools, args.tdlib_source)
+>>>>>>> origin/codex/telegram-single-scan-operator
         if args.action == "prepare":
             print("飞书和 Telegram 组件准备并通过本机检查；未启动服务或登录平台。")
             return 0
+        target = root / "telegram-application.json"
+        keys = {item.split("=", 1)[0] for item in options}
+        if (args.action == "configure" and "--telegram-owner" in keys
+                and "--tdlib-app-credentials" not in keys and (target.exists() or target.is_symlink())):
+            application_credentials(target)
+            options.extend(("--tdlib-app-credentials", target))
         entry = ("import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
                  "runpy.run_module('omni_service.onboarding', run_name='__main__')")
         if native is not None and args.action == "configure" and any(

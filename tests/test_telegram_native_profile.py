@@ -71,7 +71,10 @@ class ProfileTests(unittest.TestCase):
 
     def test_public_parent_or_unsafe_labels_rejected(self):
         public = self.parent / "public"
-        public.mkdir(mode=0o755)
+        public.mkdir(mode=0o700)
+        # The process umask can mask mkdir permissions; make the fixture explicit.
+        public.chmod(0o755)
+        self.assertEqual(stat.S_IMODE(public.stat().st_mode), 0o755)
         with self.assertRaisesRegex(ProfileError, "unsafe_parent"):
             self.prepare(parent=public)
         for label in ("../existing", "a" * 49, " account", "/absolute", ""):

@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from unittest import TestCase
 
 from omni_service.models import ChannelError
@@ -22,6 +23,9 @@ class FakeTD:
         self.sent = []
         self.error = None
         self.first = message(100, state={"@type": "messageSendingStatePending"})
+
+    def native_receive(self, *, timeout):
+        return nullcontext()
 
     def call(self, name, **fields):
         if name == "getMe":

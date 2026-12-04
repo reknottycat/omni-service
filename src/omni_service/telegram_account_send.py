@@ -6,7 +6,6 @@ dispatch claim before invoking it.
 """
 
 from dataclasses import dataclass
-from threading import Lock
 import time
 
 from .models import ChannelError
@@ -31,18 +30,22 @@ class NativeTelegramText:
                 or type(timeout) not in (int, float) or not 0 < timeout <= 30):
             raise ChannelError("native_send_invalid_scope")
         self._td, self._owner, self._peers, self._timeout = td, owner_id, peers, timeout
-        self._lock = Lock()
 
     def send(self, chat_id, text):
         if not _positive(chat_id) or chat_id not in self._peers:
             raise ChannelError("native_send_forbidden")
         if not isinstance(text, str) or not text.strip() or len(text) > 4096:
             raise ChannelError("invalid_payload")
-        with self._lock:
-            return self._send(chat_id, text)
-
-    def _send(self, chat_id, text):
         deadline = time.monotonic() + self._timeout
+        try:
+            with self._td.native_receive(timeout=self._timeout):
+                return self._send(chat_id, text, deadline)
+        except ChannelError as exc:
+            if exc.code.startswith("tdlib_"):
+                raise ChannelError("native_send_preflight_failed") from None
+            raise
+
+    def _send(self, chat_id, text, deadline):
 
         def remaining():
             seconds = deadline - time.monotonic()

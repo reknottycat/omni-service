@@ -21,6 +21,7 @@ from .media import MEDIA_KINDS, normalize_blob, safe_filename
 from .models import Attachment, ChannelError
 from .personal import Connection, TelegramPersonal
 from .service import Service, _id
+from .telegram_account_send import NativeTextReceipt
 from .telegram_live import TelegramAPI, TelegramPoller, enable_secretary, telegram_ready
 from .welcome_templates import FeishuWelcomeDocument
 
@@ -34,7 +35,8 @@ class PersonalBridge(Service):
     """Reuse the durable service for explicitly authorized Telegram contacts."""
 
     def __init__(self, db_path, api, feishu, *, owner, connection_id, bot_id,
-                 peer=None, peer_ids=None, connection_scope=False, **kwargs):
+                 peer=None, peer_ids=None, connection_scope=False,
+                 native_sender=None, native_scope=(), **kwargs):
         self.managed = feishu.chat_id is None
         if self.managed:
             if peer is not None or not isinstance(peer_ids, (list, tuple)):
@@ -52,6 +54,8 @@ class PersonalBridge(Service):
         if self.managed and (kwargs.get("approval_intake") is not True
                              or kwargs.get("intake_enabled") is not True or kwargs.get("intake") is None):
             raise ChannelError("invalid_intake_config")
+        self._native_sender = native_sender
+        self._native_scope_keys = frozenset(native_scope)
         self.api = api
         self.feishu = feishu
         self.connection_id = connection_id
@@ -72,6 +76,11 @@ class PersonalBridge(Service):
                     self._bind_managed(db, saved, rows, owner, bot_id, peers)
                 else:
                     self._bind_pinned(db, saved, rows, owner, bot_id, peer)
+                interrupted = db.execute("""SELECT conversation_id,message_id FROM outbox
+                    WHERE channel='telegram_native' AND status='unknown' AND last_error='process_interrupted'""").fetchall()
+                for item in interrupted:
+                    self._notify(db, item["conversation_id"], "native:" + item["message_id"],
+                                 "Telegram 送达未确认，请勿重复发送。")
         except BaseException:
             self.close()
             raise
@@ -254,6 +263,78 @@ class PersonalBridge(Service):
             self._notify(db, cid, 'media-caption:' + mid, '附件说明无法随文件发送，请另发文字。')
         return mid, 'queued'
 
+
+    def _native_scope(self, conv, actor):
+        return (self._native_sender is not None and conv["room_status"] == "ready"
+                and self._valid_conversation(conv) and bool(conv["last_customer_at"])
+                and (conv["room_id"], conv["chat_id"], actor) in self._native_scope_keys)
+
+    def _staff_event(self, db, event):
+        command = event.text.strip().split(maxsplit=1)
+        existing = db.execute("""SELECT messages.id, messages.conversation_id FROM messages
+            JOIN conversations ON conversations.id=messages.conversation_id
+            WHERE conversations.room_id=? AND messages.source_channel='feishu_native' AND messages.source_id=?""",
+            (event.chat_id, event.message_id)).fetchone()
+        if existing:
+            if event.event_type == "delete" and event.user_id:
+                return self._recall(db, existing["id"], existing["conversation_id"], event.user_id)
+            return {"status": "duplicate_message", "message_id": existing["id"],
+                    "conversation_id": existing["conversation_id"]}
+        if not command or command[0] != "/tg-send" or event.event_type != "message":
+            return super()._staff_event(db, event)
+        if event.has_mentions or event.attachments:
+            raise ChannelError("native_send_text_only")
+        if event.account_id != self.feishu.app_id or event.timestamp < self.started_at:
+            raise ChannelError("native_send_forbidden")
+        row = db.execute("SELECT * FROM conversations WHERE room_id=?", (event.chat_id,)).fetchone()
+        if row is None:
+            raise ChannelError("native_send_forbidden")
+        conv = dict(row)
+        if (not self._native_scope(conv, event.user_id) or not db.execute(
+                "SELECT 1 FROM members WHERE conversation_id=? AND user_id=?",
+                (conv["id"], event.user_id)).fetchone()):
+            raise ChannelError("native_send_forbidden")
+        previous = db.execute("""SELECT id FROM messages WHERE conversation_id=?
+            AND source_channel IN ('feishu','feishu_native') AND source_id=?""",
+            (conv["id"], event.message_id)).fetchone()
+        if previous:
+            return {"status": "duplicate_message", "message_id": previous["id"], "conversation_id": conv["id"]}
+        if len(command) != 2 or len(command[1]) > 4096:
+            raise ChannelError("native_send_text_only")
+        translated = self.language.translate(command[1], "zh", conv["language"])
+        self._cancel_ai(db, conv["id"])
+        if self.intake is not None:
+            self._finish_intake(db, conv["id"], "staff_reply")
+        db.execute("UPDATE conversations SET mode='manual' WHERE id=?", (conv["id"],))
+        mid = self._message(db, conv["id"], direction="outbound", source_channel="feishu_native",
+                            source_id=event.message_id, author_id=event.user_id, text=command[1],
+                            translated=translated, language=conv["language"], status="queued")
+        self._queue(db, conv["id"], "telegram_native", "send", "native:" + mid,
+                    {"text": translated, "room": event.chat_id, "actor": event.user_id,
+                     "owner": self.owner_id, "peer": conv["chat_id"]}, mid)
+        return {"status": "queued", "message_id": mid, "conversation_id": conv["id"]}
+
+    def _recall(self, db, mid, cid, actor):
+        row = db.execute("""SELECT status FROM messages WHERE id=? AND conversation_id=?
+                         AND source_channel='feishu_native'""", (mid, cid)).fetchone()
+        if row and row["status"] in ("sent", "delivery_unknown"):
+            if not db.execute("SELECT 1 FROM members WHERE conversation_id=? AND user_id=?",
+                              (cid, actor)).fetchone():
+                raise ChannelError("forbidden")
+            return {"status": "unsupported", "message_id": mid, "conversation_id": cid}
+        return super()._recall(db, mid, cid, actor)
+
+    def _success(self, db, item, external_id):
+        if item["channel"] != "telegram_native":
+            return super()._success(db, item, external_id)
+        db.execute("UPDATE outbox SET status='sent',last_error='',external_id=? WHERE id=?",
+                   (external_id, item["id"]))
+        db.execute("""UPDATE messages SET status='sent', external_id=NULL,
+                   recall_status=CASE WHEN recall_status='pending' THEN 'unsupported' ELSE recall_status END
+                   WHERE id=?""", (item["message_id"],))
+        self._notify(db, item["conversation_id"], "native:" + item["message_id"], "Telegram 已确认发送。")
+        self._audit(db, item["conversation_id"], "native_delivery_confirmed", {"outbox_id": item["id"]})
+
     def _request(self, db, item, conv):
         if not self._valid_conversation(conv):
             raise ChannelError("unsupported")
@@ -261,6 +342,19 @@ class PersonalBridge(Service):
             raise ChannelError("unsupported")
         channel, operation = item["channel"], item["operation"]
         payload = json.loads(item["payload"])
+
+        if channel == "telegram_native":
+            sender = db.execute("""SELECT author_id,translated FROM messages WHERE id=?
+                AND conversation_id=? AND source_channel='feishu_native' AND status='queued'""",
+                (item["message_id"], conv["id"])).fetchone()
+            if (operation != "send" or item["attempts"] != 0 or not sender
+                    or payload != {"text": sender["translated"], "room": conv["room_id"],
+                                   "actor": sender["author_id"], "owner": self.owner_id, "peer": conv["chat_id"]}
+                    or not self._native_scope(conv, sender["author_id"])
+                    or not db.execute("SELECT 1 FROM members WHERE conversation_id=? AND user_id=?",
+                                      (conv["id"], sender["author_id"])).fetchone()):
+                raise ChannelError("native_send_forbidden")
+            return payload
         management = self._management(db) is not None
         if management or (self.managed and channel == "feishu" and operation == "create_room"):
             members = frozenset(row[0] for row in db.execute(
@@ -294,6 +388,20 @@ class PersonalBridge(Service):
         raise ChannelError("unsupported")
 
     def _failure(self, db, item, exc):
+
+        if item["channel"] == "telegram_native":
+            safe_rejection = {"native_send_forbidden", "native_send_preflight_failed", "native_send_rejected",
+                              "invalid_payload", "native_send_invalid_scope"}
+            known = exc.code in safe_rejection
+            status, code = ("failed", exc.code) if known else ("unknown", "delivery_unknown")
+            db.execute("UPDATE outbox SET status=?,last_error=? WHERE id=?", (status, code, item["id"]))
+            db.execute("UPDATE messages SET status=?,recall_status=NULL WHERE id=?",
+                       ("failed" if known else "delivery_unknown", item["message_id"]))
+            self._notify(db, item["conversation_id"], "native:" + item["message_id"],
+                         "Telegram 未发送。" if known else "Telegram 送达未确认，请勿重复发送。")
+            self._audit(db, item["conversation_id"], "native_delivery_failure",
+                        {"outbox_id": item["id"], "error": code})
+            return
         super()._failure(db, item, exc)
         if item['channel'] == 'feishu' and json.loads(item['payload']).get('relay_media') is True:
             row = db.execute('SELECT status FROM outbox WHERE id=?', (item['id'],)).fetchone()
@@ -302,6 +410,21 @@ class PersonalBridge(Service):
                              '客户附件未能传入飞书。错误 ' + exc.code + '。')
 
     def _deliver(self, item, conv, request):
+
+        if item["channel"] == "telegram_native":
+            try:
+                current = self.feishu.group_members(request["room"])
+            except ChannelError:
+                raise ChannelError("native_send_preflight_failed") from None
+            if request["actor"] not in current:
+                raise ChannelError("native_send_forbidden")
+            receipt = self._native_sender.send(int(request["peer"]), request["text"])
+            if (not isinstance(receipt, NativeTextReceipt) or type(receipt.owner_id) is not int
+                    or type(receipt.chat_id) is not int or receipt.owner_id != int(request["owner"])
+                    or receipt.chat_id != int(request["peer"]) or type(receipt.native_message_id) is not int
+                    or not 0 < receipt.native_message_id < 2**63):
+                raise ChannelError("delivery_unknown")
+            return "tdlib:" + str(receipt.native_message_id)
         # Revocation also blocks delivery of already queued Telegram content.
         connection = self.telegram.refresh()
         if not connection.enabled or not connection.can_reply:

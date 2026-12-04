@@ -18,3 +18,9 @@ The persistent profile is a later deployment prerequisite, not part of this patc
 The connected Business Bot bar is a Telegram client feature. Neither this route nor pausing its worker hides it. Do not modify the upstream binding merely to remove a banner without a separate acceptance plan.
 
 References: [TDLib modern JSON receiver contract](https://core.telegram.org/tdlib/docs/td__json__client_8h.html), [Telegram Business Bot action bar](https://core.telegram.org/api/action-bar#manage-a-connected-business-bot).
+
+### Local readiness check (no login or send)
+
+Use `telegram_native_preflight.readiness(enabled=True, scope=StaffScope(...), library=..., sha256=...)` on Linux with a locally reviewed scope and pinned TDLib binary. Without enabling it, the helper returns `disabled` without opening a socket or starting a process. Without an exact account/peer/app/room/staff tuple it returns `scope_required`. The fresh process accepts only a framed, scope-bound `preflight` request over its inherited anonymous Unix socket. No profile, credentials, message, raw RPC, or external listener are accepted. It does not receive the identifiers themselves.
+
+On a clean probe, `authorization_required` means the unconfigured client reached the expected initial state and confirmed close. It does **not** mean ready to scan: approval must still be bound to a new persistent profile, a verified intended owner and test peer, and a separately implemented authorization handoff. `probe_failed` means the binary, process or clean close could not be verified; it triggers no retry or account access.

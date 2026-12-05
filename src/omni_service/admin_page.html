@@ -419,7 +419,52 @@ function renderConversations() {
       await refresh();
       setNotice('会话配置已保存。');
     }));
-    detail.append(heading, form); row.append(detail); list.append(row);
+    detail.append(heading, form);
+    if (state.role === 'admin') {
+      const trace = node('div', 'actions');
+      const lookup = node('input');
+      lookup.type = 'search';
+      lookup.placeholder = '可选：原消息 ID / 系统消息 ID';
+      lookup.setAttribute('aria-label', '消息 ID');
+      const show = node('button', 'button', '查看消息流向');
+      const result = node('div');
+      result.setAttribute('aria-live', 'polite');
+      show.addEventListener('click', action(show, async () => {
+        result.replaceChildren();
+        const match = lookup.value.trim();
+        const data = await api('message-trace/' + encodeURIComponent(conversation.id) +
+          (match ? '?message=' + encodeURIComponent(match) : ''));
+        const b = data.current_binding;
+        result.append(node('p', 'muted', '当前绑定：' + b.channel + ' · 账号 ' + b.account_id +
+          ' · 对端 ' + b.chat_id + ' · 飞书群 ' + (b.room_id || '未建群') +
+          '。历史消息不据此推定原绑定。'));
+        const list = node('ul', 'list');
+        for (const msg of data.messages) {
+          const item = node('li');
+          const direction = msg.direction === 'inbound' ? '客户 → 飞书' : '客服/AI → 客户';
+          item.append(node('strong', '', direction + ' · ' + msg.source_channel + ' · 发起者 ' + msg.author_id),
+            node('div', 'muted', new Date(msg.created_at * 1000).toLocaleString() +
+              ' · 原消息 ' + msg.source_id + ' · 系统消息 ' + msg.id + ' · ' + msg.status +
+              (msg.recall_status ? ' · 撤回 ' + msg.recall_status : '')));
+          const route = msg.route_at_capture;
+          item.append(node('div', 'muted', route ?
+            '入库时绑定：' + route.channel + ' · 账号 ' + route.account_id + ' · 对端 ' + route.chat_id +
+            ' · 飞书群 ' + (route.room_id || '当时未建群') : '历史消息未保存入库时的绑定'));
+          if (!msg.delivery.length) item.append(node('div', 'muted', '无关联投递记录'));
+          for (const step of msg.delivery) {
+            item.append(node('div', 'muted', step.channel + ' / ' + step.operation + ' · ' + step.status +
+              (step.last_error ? ' · 原因 ' + step.last_error : '') +
+              (step.external_id ? ' · 平台回执 ' + step.external_id : ' · 无平台回执')));
+          }
+          list.append(item);
+        }
+        if (!data.messages.length) list.append(node('li', 'empty', '该会话没有匹配的消息。'));
+        result.append(list);
+      }));
+      trace.append(lookup, show);
+      detail.append(trace, result);
+    }
+    row.append(detail); list.append(row);
   }
   if (!list.children.length) list.append(node('li', 'empty', '目前没有可管理的会话。'));
 }

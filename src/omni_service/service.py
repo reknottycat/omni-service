@@ -1147,9 +1147,18 @@ class Service(Management):
                         self._handoff(db, item['conversation_id'], intake_reason='reply_not_confirmed')
         self._audit(db, item['conversation_id'], 'delivery_failure', {'outbox_id': item['id'], 'error': exc.code, 'state': status})
         if status != 'pending' and item['channel'] != 'feishu':
-            action = '撤回' if item['operation'] == 'delete' else '发送'
-            self._notify(db, item['conversation_id'], 'failure:' + str(item['id']),
-                         action + '未确认成功，状态 ' + status + '，错误 ' + exc.code + '。原消息不会被标记为已撤回。')
+            if item['operation'] == 'delete':
+                notice = ('撤回未确认成功，状态 ' + status + '，错误 ' + exc.code
+                          + '。原消息不会被标记为已撤回。')
+            elif item['channel'] == 'telegram' and item['operation'] == 'send' and exc.code == 'blocked_window':
+                notice = ('未发送到 Telegram：对方最近 24 小时内没有来信，'
+                          '当前 Business 机器人无法代发。这条消息不会自动补发。')
+            elif item['operation'] == 'send':
+                notice = ('发送未确认成功，状态 ' + status + '，错误 ' + exc.code
+                          + '。未确认前请勿重复发送。')
+            else:
+                notice = '操作未确认成功，状态 ' + status + '，错误 ' + exc.code + '。'
+            self._notify(db, item['conversation_id'], 'failure:' + str(item['id']), notice)
 
     def _success(self, db, item, external_id):
         db.execute("UPDATE outbox SET status='sent',last_error='',external_id=? WHERE id=?", (external_id, item['id']))

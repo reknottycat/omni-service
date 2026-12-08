@@ -84,10 +84,10 @@ flowchart TD
 | `sent` | 平台接口确认接收并返回消息 ID；不代表客户已读 |
 | `deleted` | 平台明确确认删除 |
 | `unsupported` | 当前接口没有发送后撤回能力 |
-| `failed` | 明确失败，原发送结果不被篡改 |
+| `failed` | 操作明确失败；单看此状态不能判断平台是否收到发送请求。撤回失败不会改写原发送结果 |
 | `delivery_unknown` / outbox `unknown` | 请求结果不确定，保留核对依据且不自动重发 |
 | `translation_unavailable` | 模拟语料无对应译文，已提示员工且没有发送原文冒充译文 |
-| `blocked_window` | WhatsApp 普通消息超出客服窗口，等待后续模板能力 |
+| `blocked_window` | 消息在向平台提交发送请求前被渠道窗口规则拦截，并非平台收到请求后投递失败。WhatsApp 普通消息超出客服窗口时，等待后续模板能力；Telegram Business 代发窗口过期时，投递记录可显示 `failed`，错误码为 `blocked_window` |
 | `media_pending` | 附件尚待目的平台上传，不能当作已转发 |
 
 ## 验收、进度和依据

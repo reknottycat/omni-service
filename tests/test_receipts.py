@@ -1,10 +1,11 @@
 """A successful remote effect plus a lost receipt must remain unknown."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from omni_service.models import InboundEvent
+from omni_service.models import ChannelError, InboundEvent
 from omni_service.service import Service
 from omni_service.simulation import FakePlatforms
 from omni_service.transport import HttpTransport
@@ -77,3 +78,26 @@ class ReceiptAcceptance(unittest.TestCase):
         self.assertEqual(self.service.get_conversation(cid)["room_status"], "unknown")
         self.service.drain()
         self.assertEqual(len(self.platforms.rooms), 1)
+
+    def test_telegram_window_failure_notice_is_not_a_recall_notice(self):
+        cid = self.customer("telegram")
+        self.service.handoff(cid)
+        self.service.drain()
+        with self.service.store.transaction() as db:
+            item = dict(db.execute(
+                "SELECT * FROM outbox WHERE conversation_id=? AND channel='telegram' "
+                "AND operation='send' ORDER BY id LIMIT 1", (cid,)).fetchone())
+            protected = "private payload"
+            self.service._failure(db, item, ChannelError("blocked_window", protected))
+            row = db.execute(
+                "SELECT payload FROM outbox WHERE conversation_id=? AND channel='feishu' "
+                "AND operation_key LIKE ? ORDER BY id DESC LIMIT 1",
+                (cid, "%failure:" + str(item["id"]))).fetchone()
+            notice = json.loads(row["payload"])["text"]
+            self.assertIn("未发送到 Telegram", notice)
+            self.assertIn("24 小时", notice)
+            self.assertNotIn("撤回", notice)
+            self.assertNotIn(protected, notice)
+            current = db.execute("SELECT status, recall_status FROM messages WHERE id=?",
+                                 (item["message_id"],)).fetchone()
+            self.assertEqual(tuple(current), ("failed", None))

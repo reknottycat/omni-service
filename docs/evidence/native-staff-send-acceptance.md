@@ -58,3 +58,19 @@ acceptance steps.
 
 Official TDLib contracts: [request QR authentication](https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1request_qr_code_authentication.html),
 [waiting for confirmation from another device](https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1authorization_state_wait_other_device_confirmation.html).
+
+### Reopen-only worker primitive (offline contract)
+
+`telegram_native_session.open_authorized_session` is default-off and is not
+wired into the bridge CLI. An enabled dedicated account worker can use it to
+reopen a separately authorized test profile with its existing key. The path
+checks, exclusive lock, library pin, regular account identity, and exact
+already-known private chat must all pass before the send-only object is returned.
+An unconfigured login state fails without requesting a code or QR. The account
+worker must terminate after a failed close; it must not retry or share the
+receiver. This module does not process Feishu identity, implement the worker
+socket protocol, or enable live startup.
+
+The tests use a TDLib substitute and a private temporary local directory.
+They do not establish that SQLite session reuse, Telegram login, real network
+delivery, or the configured Feishu roster works on DGX.

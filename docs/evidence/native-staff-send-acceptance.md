@@ -62,7 +62,7 @@ Official TDLib contracts: [request QR authentication](https://core.telegram.org/
 ### Reopen-only worker primitive (offline contract)
 
 `telegram_native_session.open_authorized_session` is default-off and is not
-wired into the bridge CLI. An enabled dedicated account worker can use it to
+itself a bridge entry point. The dedicated account worker uses it to
 reopen a separately authorized test profile with its existing key. The path
 checks, exclusive lock, library pin, regular account identity, and exact
 already-known private chat must all pass before the send-only object is returned.
@@ -74,3 +74,32 @@ socket protocol, or enable live startup.
 The tests use a TDLib substitute and a private temporary local directory.
 They do not establish that SQLite session reuse, Telegram login, real network
 delivery, or the configured Feishu roster works on DGX.
+
+### Startup connection (disabled unless explicitly configured)
+
+The existing `personal_runner run` accepts optional `telegram_native_staff`.
+Missing section or `enabled: false` starts no worker. A test-only enabled
+section references the exact `room_id`, `staff_id`, and `peer_id` from the
+existing setup; `library` (absolute pinned TDLib path), `sha256` and `profile`
+(absolute dedicated already-authorized test session); plus the names of three
+operator-supplied environment variables `api_id_env`, `api_hash_env`, and
+`database_key_env` (32-byte key encoded in hex). Never put values in the
+configuration or logs. Do not reuse the temporary onboarding session or a
+production user profile.
+
+The worker inherits one anonymous Unix socket (no public listener or general
+TDLib RPC). It handles only text to the peer checked at startup, and releases
+the session when the parent closes. The parent uses the existing durable send
+claim, exact conversation and staff checks and Feishu callback. Loss of the
+worker or a missing acknowledgement makes the in-flight delivery unknown
+and is not automatically retried. The official Business Bot authorization
+and normal reply rules are unchanged.
+
+Offline tests exercise the runner's composition, disabled state, real child
+refusing a missing profile, scoped text socket with a fake transport,
+clean shutdown, malformed/overridden targets and a lost acknowledgement.
+After independent approval, real acceptance still requires the designated DGX
+test profiles and exactly one authorized plain-text send from the bound Feishu
+test room to the verified Telegram private peer after more than 24 hours,
+with one matching receipt and no duplicate. This change does not authorize
+login, binding changes, live testing or deployment.

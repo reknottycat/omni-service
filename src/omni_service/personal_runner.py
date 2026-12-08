@@ -23,6 +23,8 @@ from .personal import Connection, TelegramPersonal
 from .service import Service, _id
 from .telegram_account_send import NativeTextReceipt
 from .telegram_live import TelegramAPI, TelegramPoller, enable_secretary, telegram_ready
+from .telegram_native_preflight import StaffScope
+from .telegram_native_worker import start_worker
 from .welcome_templates import FeishuWelcomeDocument
 
 
@@ -643,6 +645,29 @@ def management_providers(config, feishu):
     return {"identity": identity, "admin_ids": admins, "host": host, "port": port, "welcome_document": document}
 
 
+def _native_settings(config, *, owner, peers, app_id, staff_ids, room):
+    if config is None:
+        return {}, (), frozenset()
+    if type(config) is not dict or type(config.get("enabled", False)) is not bool:
+        raise ChannelError("native_worker_config_invalid")
+    names = tuple(config.get(k) for k in ("api_id_env", "api_hash_env", "database_key_env"))
+    if any(n is not None and (type(n) is not str or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", n))
+           for n in names):
+        raise ChannelError("native_worker_config_invalid")
+    excluded = frozenset(n for n in names if n)
+    if not config.get("enabled"):
+        return {}, (), excluded
+    scope = StaffScope(owner, config["peer_id"], app_id, config["room_id"], config["staff_id"])
+    if (scope.peer_id not in peers or scope.staff_id not in staff_ids
+            or (room is not None and scope.room_id != room) or len(excluded) != 3):
+        raise ChannelError("native_scope_invalid")
+    options = {"enabled": True, "scope": scope, "library": config["library"],
+               "sha256": config["sha256"], "profile": config["profile"],
+               "application": (int(os.environ[names[0]]), os.environ[names[1]]),
+               "database_key": bytes.fromhex(os.environ[names[2]])}
+    return options, ((scope.room_id, scope.peer_id, scope.staff_id),), excluded
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["check", "discover", "enable-secretary", "run"])
@@ -687,6 +712,11 @@ def main(argv=None):
             config['translation'].get('api_key_env'), (config.get('llm') or {}).get('api_key_env'),
             (config.get('management') or {}).get('signing_key_env'),
             (config.get('management') or {}).get('app_secret_env'))))
+        native_options, native_scope, native_env = _native_settings(
+            config.get("telegram_native_staff"), owner=telegram["expected_owner_id"],
+            peers=telegram["allowed_chat_ids"], app_id=feishu_config["app_id"],
+            staff_ids=staff_ids, room=None if managed else room)
+        excluded_env = excluded_env | native_env
         feishu = FeishuLive(None if managed else room, staff_ids,
                             app_id=feishu_config["app_id"], profile=feishu_config.get("profile"),
                             allowed_bot_app_ids=feishu_config.get("allowed_bot_app_ids", []), excluded_env=excluded_env)
@@ -740,31 +770,33 @@ def main(argv=None):
             except BlockingIOError:
                 raise ChannelError("pilot_already_running") from None
             scope = {"peer_ids": peers} if managed else {"peer": peers[0]}
-            bridge = PersonalBridge(
-                args.db, api, feishu, owner=connection.owner_id, **scope,
-                connection_id=connection.connection_id, bot_id=bot["id"],
-                language=language, intake=intake, intake_enabled=intake_enabled,
-                approval_intake=intake_enabled, approval_cards=approval_cards, agent_advisor=advisor,
-                agent_enabled=agent_enabled, handoff_staff_id=handoff_staff_id, customer_prompt_guard=prompt_guard,
-                connection_scope=connection_scope, company_name=config.get('company_name', ''))
-            bridge.telegram.policy.connections[connection.connection_id] = connection
-            try:
-                if not intake_enabled:
-                    bridge.set_intake_enabled(False)
-                if management is None:
-                    run(bridge)
-                else:
-                    templates = FeishuWelcomeDocument(feishu.app_id, profile=feishu_config.get("profile"),
-                                                     excluded_env=excluded_env)
-                    with create_admin_server(bridge, management["identity"], templates,
-                                             host=management["host"], port=management["port"],
-                                             invite_delivery=feishu.send_staff_invite) as server:
-                        bridge.configure_management(management["admin_ids"],
-                                                    welcome_document=management["welcome_document"],
-                                                    preview_peers=preview_peers)
-                        run(bridge, admin_server=server)
-            finally:
-                bridge.close()
+            with start_worker(**native_options) as native_sender:
+                bridge = PersonalBridge(
+                    args.db, api, feishu, owner=connection.owner_id, **scope,
+                    connection_id=connection.connection_id, bot_id=bot["id"],
+                    language=language, intake=intake, intake_enabled=intake_enabled,
+                    approval_intake=intake_enabled, approval_cards=approval_cards, agent_advisor=advisor,
+                    agent_enabled=agent_enabled, handoff_staff_id=handoff_staff_id, customer_prompt_guard=prompt_guard,
+                    connection_scope=connection_scope, company_name=config.get('company_name', ''),
+                    native_sender=native_sender, native_scope=native_scope)
+                bridge.telegram.policy.connections[connection.connection_id] = connection
+                try:
+                    if not intake_enabled:
+                        bridge.set_intake_enabled(False)
+                    if management is None:
+                        run(bridge)
+                    else:
+                        templates = FeishuWelcomeDocument(feishu.app_id, profile=feishu_config.get("profile"),
+                                                         excluded_env=excluded_env)
+                        with create_admin_server(bridge, management["identity"], templates,
+                                                 host=management["host"], port=management["port"],
+                                                 invite_delivery=feishu.send_staff_invite) as server:
+                            bridge.configure_management(management["admin_ids"],
+                                                        welcome_document=management["welcome_document"],
+                                                        preview_peers=preview_peers)
+                            run(bridge, admin_server=server)
+                finally:
+                    bridge.close()
         return 0
     except KeyboardInterrupt:
         return 130

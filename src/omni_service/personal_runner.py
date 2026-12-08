@@ -56,6 +56,7 @@ class PersonalBridge(Service):
             raise ChannelError("invalid_intake_config")
         self._native_sender = native_sender
         self._native_scope_keys = frozenset(native_scope)
+        self._native_scope_rooms = frozenset(room for room, _, _ in self._native_scope_keys)
         self.api = api
         self.feishu = feishu
         self.connection_id = connection_id
@@ -270,7 +271,7 @@ class PersonalBridge(Service):
                 and (conv["room_id"], conv["chat_id"], actor) in self._native_scope_keys)
 
     def _staff_event(self, db, event):
-        command = event.text.strip().split(maxsplit=1)
+        text = event.text.strip()
         existing = db.execute("""SELECT messages.id, messages.conversation_id FROM messages
             JOIN conversations ON conversations.id=messages.conversation_id
             WHERE conversations.room_id=? AND messages.source_channel='feishu_native' AND messages.source_id=?""",
@@ -280,9 +281,10 @@ class PersonalBridge(Service):
                 return self._recall(db, existing["id"], existing["conversation_id"], event.user_id)
             return {"status": "duplicate_message", "message_id": existing["id"],
                     "conversation_id": existing["conversation_id"]}
-        if not command or command[0] != "/tg-send" or event.event_type != "message":
+        if (event.chat_id not in self._native_scope_rooms or event.event_type != "message"
+                or text.startswith(("/", "／")) or event.has_mentions or "@" in text or "＠" in text):
             return super()._staff_event(db, event)
-        if event.has_mentions or event.attachments:
+        if event.attachments or not text or len(text) > 4096:
             raise ChannelError("native_send_text_only")
         if event.account_id != self.feishu.app_id or event.timestamp < self.started_at:
             raise ChannelError("native_send_forbidden")
@@ -299,15 +301,13 @@ class PersonalBridge(Service):
             (conv["id"], event.message_id)).fetchone()
         if previous:
             return {"status": "duplicate_message", "message_id": previous["id"], "conversation_id": conv["id"]}
-        if len(command) != 2 or len(command[1]) > 4096:
-            raise ChannelError("native_send_text_only")
-        translated = self.language.translate(command[1], "zh", conv["language"])
+        translated = self.language.translate(text, "zh", conv["language"])
         self._cancel_ai(db, conv["id"])
         if self.intake is not None:
             self._finish_intake(db, conv["id"], "staff_reply")
         db.execute("UPDATE conversations SET mode='manual' WHERE id=?", (conv["id"],))
         mid = self._message(db, conv["id"], direction="outbound", source_channel="feishu_native",
-                            source_id=event.message_id, author_id=event.user_id, text=command[1],
+                            source_id=event.message_id, author_id=event.user_id, text=text,
                             translated=translated, language=conv["language"], status="queued")
         self._queue(db, conv["id"], "telegram_native", "send", "native:" + mid,
                     {"text": translated, "room": event.chat_id, "actor": event.user_id,

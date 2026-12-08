@@ -82,7 +82,7 @@ class NativeStaffRouteTests(unittest.TestCase):
                                       language=Language(), native_sender=self.native if enabled else None,
                                       native_scope=[("room-1", "71", "staff")] if enabled else ())
 
-    def event(self, eid="e1", source_id="m1", staff="staff", text="/tg-send 您好", **kwargs):
+    def event(self, eid="e1", source_id="m1", staff="staff", text="您好", **kwargs):
         data = {"channel": "feishu", "account_id": "app", "event_id": eid, "chat_id": "room-1",
                 "user_id": staff, "message_id": source_id, "text": text, "timestamp": 200001, **kwargs}
         return self.service.receive_feishu(InboundEvent(**data))
@@ -110,11 +110,10 @@ class NativeStaffRouteTests(unittest.TestCase):
         self.assertIsNone(self.event(chat_id="elsewhere"))
         with self.assertRaisesRegex(ChannelError, "native_send_forbidden"):
             self.event(staff="other")
-        self.start(enabled=False)
-        with self.assertRaisesRegex(ChannelError, "native_send_forbidden"):
-            self.event()
         self.assertIsNone(self.native_row())
         self.assertFalse(self.native.calls)
+        blocked = self.service.store.db.execute("SELECT COUNT(*) FROM outbox WHERE channel='telegram'").fetchone()[0]
+        self.assertEqual(blocked, 0)
 
     def test_live_roster_revoked_after_enqueue(self):
         self.event()
@@ -152,12 +151,30 @@ class NativeStaffRouteTests(unittest.TestCase):
         self.assertEqual(self.native.calls, [(71, "Привет")])
         self.assertNotIn("确认发送", self.feishu.receipts[0][1])
 
-    def test_ordinary_business_text_never_falls_back_to_native(self):
-        self.assertEqual(self.event(text="您好")["status"], "queued")
+    def test_ordinary_business_text_never_falls_back_to_native_when_disabled(self):
+        self.start(enabled=False)
+        self.assertEqual(self.event()["status"], "queued")
         self.service.drain()
         row = self.service.store.db.execute("SELECT * FROM outbox WHERE channel='telegram'").fetchone()
         self.assertEqual((row["status"], row["last_error"]), ("failed", "blocked_window"))
         self.assertFalse(self.native.calls)
+
+    def test_internal_mentions_and_commands_do_not_become_native_messages(self):
+        self.assertEqual(self.event(text="@staff 内部讨论")["status"], "internal_only")
+        self.event("e2", "m2", text="/tg-send 您好")
+        self.service.drain()
+        self.assertFalse(self.native.calls)
+        self.assertIsNone(self.native_row())
+        self.assertNotIn("sendMessage", self.api.calls)
+
+    def test_stale_room_binding_blocks_plain_text_instead_of_falling_back(self):
+        self.service._native_scope_keys = frozenset([("room-1", "72", "staff")])
+        with self.assertRaisesRegex(ChannelError, "native_send_forbidden"):
+            self.event()
+        self.assertFalse(self.native.calls)
+        self.assertEqual(self.service.store.db.execute(
+            "SELECT COUNT(*) FROM outbox WHERE channel IN ('telegram','telegram_native')"
+        ).fetchone()[0], 0)
 
     def test_queued_work_cannot_move_to_different_peer_or_run_with_switch_off(self):
         self.event()

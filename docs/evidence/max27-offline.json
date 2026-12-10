@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "scope": "P0-linux-mock",
+  "mode": "simulation",
+  "passed": false,
+  "tests": 293,
+  "failures": 1,
+  "errors": 66,
+  "skipped": 0,
+  "generated_at": "2026-12-10T06:09:39.013497+00:00",
+  "environment": {
+    "system": "Linux",
+    "release": "6.17.0-1031-nvidia",
+    "machine": "aarch64",
+    "python": "3.12.3",
+    "sqlite": "3.45.1"
+  },
+  "source_commit": "3b191bf75d20ce4bf3aea345a7a596a78e9cec7c",
+  "source_sha256": "36604ec2bbfe80a15d423d55b08482b730a20d55930130e1d01715ac2ac85ff0",
+  "source_consistent": true,
+  "seconds": 11.992,
+  "limits": [
+    "No live platform credentials or customer messages",
+    "Deterministic translation and AI fixtures",
+    "No production capacity or model quality claim",
+    "Media binary relay remains a separate milestone"
+  ],
+  "source_commit_note": "Baseline commit plus uncommitted GH-27 source changes; source_sha256 binds actual tested source manifest. Exact published head is recorded in PR and issue receipt after same-source rerun.",
+  "gh27_cases": [
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_changed_feishu_scope_cannot_retarget_pending_work",
+      "status": "passed",
+      "seconds": 0.147713
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_current_group_and_membership_checked_at_send",
+      "status": "passed",
+      "seconds": 0.148386
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_database_has_only_one_owner",
+      "status": "passed",
+      "seconds": 0.101292
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_default_off_no_sdk_or_driver_start",
+      "status": "passed",
+      "seconds": 0.113256
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_disconnected_max_does_not_block_feishu_or_independent_telegram",
+      "status": "error",
+      "seconds": 0.137777
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_failed_start_or_poll_is_stopped_on_close",
+      "status": "passed",
+      "seconds": 0.118317
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_pending_queue_survives_restart",
+      "status": "passed",
+      "seconds": 0.155047
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_rebinding_is_rejected_and_original_pending_work_not_retargeted",
+      "status": "passed",
+      "seconds": 0.143397
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_revocation_serializes_with_already_started_send",
+      "status": "passed",
+      "seconds": 0.270484
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_revoke_cancels_queue_and_is_durable",
+      "status": "passed",
+      "seconds": 0.153429
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_second_driver_uses_identical_business_path_and_raw_recipient",
+      "status": "error",
+      "seconds": 0.110171
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_translation_failure_keeps_original_and_sends_no_fake_translation",
+      "status": "passed",
+      "seconds": 0.133032
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_two_way_text_receipt_replay_restart_and_manual_only",
+      "status": "passed",
+      "seconds": 0.155391
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_unknown_receipts_exceptions_never_retry_even_after_restart",
+      "status": "passed",
+      "seconds": 1.173248
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_wrong_account_private_peer_sender_echo_and_bad_ids_are_ignored",
+      "status": "passed",
+      "seconds": 0.1057
+    },
+    {
+      "test": "test_driver_bridge.DriverAcceptance.test_wrong_app_room_staff_bot_or_command_rejected_before_queue",
+      "status": "passed",
+      "seconds": 0.129102
+    }
+  ],
+  "new_source_files": [
+    {
+      "path": "src/omni_service/driver_bridge.py",
+      "sha256": "f1f9b3b38c0aa02ac1777149001836a87c97690ce203274ebb35234adf095750"
+    },
+    {
+      "path": "tests/test_driver_bridge.py",
+      "sha256": "a1399ed99d5644739823d015a192156f6fd54f8588773f1a2e209765d6556af8"
+    }
+  ],
+  "commands": [
+    {
+      "command": "bash scripts/acceptance.sh",
+      "exit_code": 1
+    },
+    {
+      "command": "PYTHONPATH=src python3 -m unittest discover -s tests -p test_driver_bridge.py -v",
+      "exit_code": 1,
+      "tests": 16,
+      "errors": 2
+    },
+    {
+      "command": "python scripts/demo.py",
+      "exit_code": 127,
+      "reason": "python command not found"
+    },
+    {
+      "command": "python3 scripts/demo.py",
+      "exit_code": 1,
+      "reason": "socket creation: PermissionError errno 1"
+    }
+  ],
+  "blocker": "Sandbox denies socket.socket with PermissionError [Errno 1] Operation not permitted; localhost HTTP acceptance remains unverified. No permission escalation or test skipping."
+}

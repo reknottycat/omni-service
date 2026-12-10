@@ -109,3 +109,10 @@ DGX Linux aarch64 / Python 3.12.3 对 `0910eb6` 执行 `bash scripts/acceptance.
 [Issue #13](https://github.com/reknottycat/omni-service/issues/13) 的源码 `8d5d489` 在 DGX Linux aarch64 / Python 3.12.3 上执行 `bash scripts/acceptance.sh`，254 项通过，0 失败、0 错误、0 跳过。验证了管理员保存、清空和重启读回，以及假 Feishu HTTP 接口收到的客户名、实际渠道和服务器本地日期。个人账号模拟测试复验了同账号多客户各自建群和重放不重复建群（AC-03、AC-08）。
 
 `artifacts/acceptance.json` 的源码指纹 `d826a429e242fe16c66c8302de5e9e1f93edddd4c0e68f660d4f862563f1efcf` 已与提交对应的文件核对。此次使用模拟平台。
+
+## 2026-12-10 · GH-27 离线驱动增量（未通过完整验收）
+
+只关联 [Issue #27](https://github.com/reknottycat/omni-service/issues/27)。基线 `3b191bf75d20ce4bf3aea345a7a596a78e9cec7c` 加本 PR 的驱动及专项测试；源清单 SHA-256 `36604ec2bbfe80a15d423d55b08482b730a20d55930130e1d01715ac2ac85ff0`。
+Linux aarch64 / CPython 3.12.3 / SQLite 3.45.1；`bash scripts/acceptance.sh` 退出 1，293 tests、1 failure、66 errors、0 skipped；专项 16 项中 14 passed、2 socket errors。原始机器报告在本地 `artifacts/acceptance.json`，已归档 [结果摘要](max27-offline.json) 与 [场景/阻塞](max27-offline.md)。
+
+HTTP 演示 `python scripts/demo.py` 退出 127（无 python 命令），`python3 scripts/demo.py` 退出 1（沙箱拒绝 socket）；没有修改脚本、跳过门禁或声称 AC-01/02/15 本轮通过。新增内存驱动验证 AC-03/04/05/08/09/12 的相关离线分支；第二假驱动与跨渠道实际 HTTP 尚未通过。历史 P0 通过记录保持其原版本边界。真实 PyMax、DGX 10 次收发、独立复验和 CI 不以本地结果替代；发布 head 与 CI 见本次 PR/单一 issue 回执。

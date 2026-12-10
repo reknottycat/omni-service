@@ -94,8 +94,16 @@ ARM64 原生执行、远端 CI、DGX 真机和真实账号授权保持待验，�
 | ID / 状态 | 价值与交付物 | 允许修改文件 | 依赖 / 复验 / 可观察通过条件 |
 |---|---|---|---|
 | MAX27-01 / done（离线契约） | 冻结可选驱动、不可变绑定、身份与回执契约；接通现有业务路径 | `src/omni_service/driver_bridge.py`、`docs/max-driver.md` | 基线 public-release；默认关闭、无需 SDK/凭据；陌生私聊与回声无业务副作用 |
-| MAX27-02 / blocked | 两个假驱动及权限、重启、不确定回执、撤销并发和渠道隔离证据 | `tests/test_driver_bridge.py` | MAX27-01；`bash scripts/acceptance.sh`；假平台收到一次正确原始收件人请求 |
-| MAX27-03 / verify | 单一 review PR 与模拟证据，保留独立实机门禁 | 本表、`docs/decisions.tsv`、`docs/evidence/linux-mock-acceptance.md`、`docs/evidence/max27-offline.md`、`docs/evidence/max27-offline.json` | MAX27-02；精确 head 的检查、CI 与 issue 单一回执分别记录 |
+| MAX27-02 / done（离线 CI） | 两个假驱动及权限、重启、不确定回执、撤销并发和渠道隔离证据 | `tests/test_driver_bridge.py` | MAX27-01；`bash scripts/acceptance.sh`；假平台收到一次正确原始收件人请求 |
+| MAX27-03 / done（review 交付） | 单一 review PR 与模拟证据，保留独立实机门禁 | 本表、`docs/decisions.tsv`、`docs/evidence/linux-mock-acceptance.md`、`docs/evidence/max27-offline.md`、`docs/evidence/max27-offline.json` | MAX27-02；精确 head 的检查、CI 与 issue 单一回执分别记录 |
 
-GH-27 复验：293 项，1 failure、66 errors、0 skipped；专项 16 项中 14 passed、2 errors。状态不等于验收通过。
-阻塞 MAX27-HTTP / 负责人：执行环境维护者；`socket.socket()` 返回 `PermissionError: [Errno 1] Operation not permitted`，HTTP 假平台无法启动；复现、原始结果摘要与解除条件见 [证据](evidence/max27-offline.md)。解除条件为在允许 loopback socket 的独立环境复验同一 head。生产 SDK/唯一飞书消费者/10 次 DGX 双向实测均保持 todo；没有伪称自动认领或实机通过。
+GH-27 本地复验：293 项，1 failure、66 errors、0 skipped；专项 16 项中 14 passed、2 errors。GitHub 独立 Linux CI 随后对同一源指纹实际执行 321 项，0 failure、0 error、0 skipped，专项 16/16 通过；完整日志与精确提交见 [证据](evidence/max27-offline.md#远端-linux-ci-复验)。
+本地限制 MAX27-HTTP / 负责人：执行环境维护者；`socket.socket()` 返回 `PermissionError: [Errno 1] Operation not permitted`，HTTP 假平台无法启动；复现、原始结果摘要与解除条件见 [证据](evidence/max27-offline.md)。离线验收门禁已由允许 loopback 的 GitHub runner 解除；本地沙箱权限未改变，原始失败证据保留。交付仅复用 [PR #29](https://github.com/reknottycat/omni-service/pull/29)，ready for review，未合并；原单唯一回执原位更新。
+
+| 后续阶段 / 状态 / 负责人 | 剩余交付 / 边界 | 原因、证据与解除条件 |
+|---|---|---|
+| MAX27-SDK / todo / 正式接入维护者 | 固定 PyMax SDK facade、补拉/授权失效行为、唯一飞书入口与真实启动调度 | 目前仅离线契约；不得将 CI 结果宣称为 PyMax SDK 集成；实现及独立复核后才进入实机阶段 |
+| MAX27-LIVE / blocked / 独立 DGX 验收人 | 已分别授权的测试账号、私聊、飞书测试群；10 次双向及故障/权限/Telegram 回归 | 本单未提供真实授权环境，禁止访问凭据或发送实机消息；解除须独立提供授权测试环境并完成 SDK/消费者前置门禁 |
+| MAX27-CLAIM / blocked / Symphony 调度维护者 | 自动认领来源与调度运行证据 | 原单 assignee 为空，仅有 Codex thread 与 launcher 环境来源；需调度方提供可核对的自动认领/运行事件，不能由代理人工认领冒充 |
+
+Issue #27 保持 open；离线交付 done 不等于后续实机阶段 done，不因自动 continuation 开第二个 PR、合并或自行启用。

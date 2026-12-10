@@ -116,3 +116,7 @@ DGX Linux aarch64 / Python 3.12.3 对 `0910eb6` 执行 `bash scripts/acceptance.
 Linux aarch64 / CPython 3.12.3 / SQLite 3.45.1；`bash scripts/acceptance.sh` 退出 1，293 tests、1 failure、66 errors、0 skipped；专项 16 项中 14 passed、2 socket errors。原始机器报告在本地 `artifacts/acceptance.json`，已归档 [结果摘要](max27-offline.json) 与 [场景/阻塞](max27-offline.md)。
 
 HTTP 演示 `python scripts/demo.py` 退出 127（无 python 命令），`python3 scripts/demo.py` 退出 1（沙箱拒绝 socket）；没有修改脚本、跳过门禁或声称 AC-01/02/15 本轮通过。新增内存驱动验证 AC-03/04/05/08/09/12 的相关离线分支；第二假驱动与跨渠道实际 HTTP 尚未通过。历史 P0 通过记录保持其原版本边界。真实 PyMax、DGX 10 次收发、独立复验和 CI 不以本地结果替代；发布 head 与 CI 见本次 PR/单一 issue 回执。
+
+### GH-27 远端复验补记
+
+后续读取 [PR CI 48485593566](https://github.com/reknottycat/omni-service/actions/runs/48485593566) 的实际日志，`bash scripts/acceptance.sh` 为 321 tests、0 failures、0 errors、0 skipped，专项 16/16 通过；源指纹仍为 `36604ec2bbfe80a15d423d55b08482b730a20d55930130e1d01715ac2ac85ff0`。PR head `cc0b293263eac4ff6ccd8c2db3f8a377505b5ca0` 与 CI 合成 merge commit 的 Git tree 相同。此前本地失败保留，本轮离线门禁由远端独立 Linux runner 解除，实机/SDK/自动认领并未因此通过。详见 [精确版本与逐项日志摘要](max27-offline.md#远端-linux-ci-复验)。

@@ -140,5 +140,67 @@
       "reason": "socket creation: PermissionError errno 1"
     }
   ],
-  "blocker": "Sandbox denies socket.socket with PermissionError [Errno 1] Operation not permitted; localhost HTTP acceptance remains unverified. No permission escalation or test skipping."
+  "blocker": "Sandbox denies socket.socket with PermissionError [Errno 1] Operation not permitted; localhost HTTP acceptance remains unverified. No permission escalation or test skipping.",
+  "remote_ci": {
+    "source_head": "cc0b293263eac4ff6ccd8c2db3f8a377505b5ca0",
+    "checkout_commit": "f879a88252523d9cca2152856bc55a12a7fc74cc",
+    "checkout_tree": "9157bdb17af2efae843f2de30813cf71d755acc0",
+    "head_tree": "9157bdb17af2efae843f2de30813cf71d755acc0",
+    "run_id": 48485593566,
+    "job_id": 148943542420,
+    "run_url": "https://github.com/reknottycat/omni-service/actions/runs/48485593566",
+    "command": "bash scripts/acceptance.sh",
+    "result": {
+      "scope": "P0-linux-mock",
+      "passed": true,
+      "tests": 321,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "source_sha256": "36604ec2bbfe80a15d423d55b08482b730a20d55930130e1d01715ac2ac85ff0"
+    },
+    "environment": {
+      "os": "Ubuntu 24.04.5 LTS",
+      "runner_image": "ubuntu-24.04",
+      "python": "3.12.16",
+      "python_architecture": "x64"
+    },
+    "focused_cases": 16,
+    "focused_passed": 16,
+    "log_excerpts": [
+      "2026-12-10T06:13:23.3546109Z HEAD is now at f879a88 Merge cc0b293263eac4ff6ccd8c2db3f8a377505b5ca0 into 3b191bf75d20ce4bf3aea345a7a596a78e9cec7c",
+      "2026-12-10T06:13:23.6049062Z Successfully set up CPython (3.12.16)",
+      "2026-12-10T06:13:34.8124405Z test_changed_feishu_scope_cannot_retarget_pending_work (test_driver_bridge.DriverAcceptance.test_changed_feishu_scope_cannot_retarget_pending_work) ... ok",
+      "2026-12-10T06:13:34.8293760Z test_current_group_and_membership_checked_at_send (test_driver_bridge.DriverAcceptance.test_current_group_and_membership_checked_at_send) ... ok",
+      "2026-12-10T06:13:34.8415168Z test_database_has_only_one_owner (test_driver_bridge.DriverAcceptance.test_database_has_only_one_owner) ... ok",
+      "2026-12-10T06:13:34.8539059Z test_default_off_no_sdk_or_driver_start (test_driver_bridge.DriverAcceptance.test_default_off_no_sdk_or_driver_start) ... ok",
+      "2026-12-10T06:13:35.3880799Z test_disconnected_max_does_not_block_feishu_or_independent_telegram (test_driver_bridge.DriverAcceptance.test_disconnected_max_does_not_block_feishu_or_independent_telegram) ... ok",
+      "2026-12-10T06:13:35.3997163Z test_failed_start_or_poll_is_stopped_on_close (test_driver_bridge.DriverAcceptance.test_failed_start_or_poll_is_stopped_on_close) ... ok",
+      "2026-12-10T06:13:35.4193194Z test_pending_queue_survives_restart (test_driver_bridge.DriverAcceptance.test_pending_queue_survives_restart) ... ok",
+      "2026-12-10T06:13:35.4401683Z test_rebinding_is_rejected_and_original_pending_work_not_retargeted (test_driver_bridge.DriverAcceptance.test_rebinding_is_rejected_and_original_pending_work_not_retargeted) ... ok",
+      "2026-12-10T06:13:35.5577438Z test_revocation_serializes_with_already_started_send (test_driver_bridge.DriverAcceptance.test_revocation_serializes_with_already_started_send) ... ok",
+      "2026-12-10T06:13:35.5756395Z test_revoke_cancels_queue_and_is_durable (test_driver_bridge.DriverAcceptance.test_revoke_cancels_queue_and_is_durable) ... ok",
+      "2026-12-10T06:13:36.0961412Z test_second_driver_uses_identical_business_path_and_raw_recipient (test_driver_bridge.DriverAcceptance.test_second_driver_uses_identical_business_path_and_raw_recipient) ... ok",
+      "2026-12-10T06:13:36.1131558Z test_translation_failure_keeps_original_and_sends_no_fake_translation (test_driver_bridge.DriverAcceptance.test_translation_failure_keeps_original_and_sends_no_fake_translation) ... ok",
+      "2026-12-10T06:13:36.1358284Z test_two_way_text_receipt_replay_restart_and_manual_only (test_driver_bridge.DriverAcceptance.test_two_way_text_receipt_replay_restart_and_manual_only) ... ok",
+      "2026-12-10T06:13:36.2752304Z test_unknown_receipts_exceptions_never_retry_even_after_restart (test_driver_bridge.DriverAcceptance.test_unknown_receipts_exceptions_never_retry_even_after_restart) ... ok",
+      "2026-12-10T06:13:36.2878637Z test_wrong_account_private_peer_sender_echo_and_bad_ids_are_ignored (test_driver_bridge.DriverAcceptance.test_wrong_account_private_peer_sender_echo_and_bad_ids_are_ignored) ... ok",
+      "2026-12-10T06:13:36.3005384Z test_wrong_app_room_staff_bot_or_command_rejected_before_queue (test_driver_bridge.DriverAcceptance.test_wrong_app_room_staff_bot_or_command_rejected_before_queue) ... ok",
+      "2026-12-10T06:14:14.8364860Z Ran 321 tests in 50.296s",
+      "2026-12-10T06:14:14.8365148Z OK",
+      "2026-12-10T06:14:14.8546367Z {\"scope\": \"P0-linux-mock\", \"passed\": true, \"tests\": 321, \"failures\": 0, \"errors\": 0, \"skipped\": 0, \"source_sha256\": \"36604ec2bbfe80a15d423d55b08482b730a20d55930130e1d01715ac2ac85ff0\"}"
+    ],
+    "artifact": {
+      "id": 16371833131,
+      "name": "linux-mock-acceptance",
+      "digest": "sha256:e1c17b35eabe58397b5c0b9aa73c854bd51718dac1cbb261429c7b8ed8efc569",
+      "size_in_bytes": 24901,
+      "expired": false
+    },
+    "limits": [
+      "Offline mock only; no PyMax SDK or real accounts",
+      "CI job is an independent execution environment, not independent human review",
+      "PR workflow checked a synthetic merge commit; its tree equals the head tree"
+    ]
+  }
 }

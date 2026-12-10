@@ -31,6 +31,6 @@ python3 scripts/demo.py
 
 `MemoryDriver` 与 `HTTPDriver` 两个独立假驱动走相同业务路径；后者只调用现有 loopback 假 MAX HTTP 服务。测试观察原始收件人、一次外发、飞书通知、拒绝错误账号/群/人员、持久撤销、重启、未知回执、撤销与发送并发、断线及独立 Telegram 服务。
 
-实际结果见 [GH-27 离线证据](evidence/max27-offline.md)。本轮沙箱禁止 socket，HTTP 相关用例无法完成，不跳过或把受阻记为通过。
+实际结果见 [GH-27 离线证据](evidence/max27-offline.md)。本地沙箱禁止 socket，原始失败仍保留；同一源码的 GitHub Linux CI 后续完成 321 项回归，GH-27 专项 16/16 通过，包括两个 HTTP 用例。该结果仅解除离线复验门禁，不能替代真实 SDK/账号验收。
 
 后续负责人：正式接入维护者 / 独立 DGX 验收人。须另行授权测试账号、私聊、飞书测试群后，验证固定 PyMax 版本、唯一飞书消费者、并发撤销/换绑、断线补拉、消息重放、授权失效和未知回执；DGX 做 10 次双向文本、错误账号/群/重复均 0、逐条飞书回执及 Telegram 回归。当前没有该授权环境或独立实机证据。Chatwoot/NextBridge 联调、真实翻译质量和完整媒体也未验证。

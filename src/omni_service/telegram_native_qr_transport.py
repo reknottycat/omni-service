@@ -15,7 +15,7 @@ def _discard_update(_update):
 
 def authorize_with_tdlib(*, enabled=False, confirmed=False, scope=None,
                          profile=None, library=None, sha256=None, application=None,
-                         database_key=None, display=None):
+                         database_key=None, display=None, not_after=None):
     """Use one pinned TDLib receiver, without login fallback or automatic logout.
 
     The caller must supply a local transient QR display and arrange the test
@@ -59,4 +59,4 @@ def authorize_with_tdlib(*, enabled=False, confirmed=False, scope=None,
 
     return authorize_test_profile(
         enabled=enabled, confirmed=confirmed, scope=scope, profile=profile,
-        open_transport=open_transport, display=display)
+        open_transport=open_transport, display=display, not_after=not_after)

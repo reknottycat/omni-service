@@ -3,6 +3,7 @@ import fcntl
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from omni_service.models import ChannelError
 from omni_service.telegram_native_preflight import StaffScope
@@ -84,6 +85,27 @@ class HandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(ChannelError, "native_qr_scope_invalid"):
             self.run_handoff(confirmed=False)
         self.assertEqual(self.calls, [])
+
+    def test_expired_scope_does_not_open_client(self):
+        with patch("omni_service.telegram_native_qr.time.time", return_value=200):
+            with self.assertRaisesRegex(ChannelError, "^native_qr_scope_expired$"):
+                self.run_handoff(not_after=200)
+        self.assertEqual(self.calls, [])
+
+    def test_expired_wait_clears_display_without_owner_success(self):
+        now = [100]
+        advance = self.next_state
+        def delayed(previous, **kwargs):
+            result = advance(previous, **kwargs)
+            if result["@type"] == "authorizationStateReady":
+                now[0] = 201
+            return result
+        self.next_state = delayed
+        with patch("omni_service.telegram_native_qr.time.time", side_effect=lambda: now[0]):
+            with self.assertRaisesRegex(ChannelError, "^native_qr_not_confirmed$"):
+                self.run_handoff(not_after=200)
+        self.assertNotIn("getMe", self.calls)
+        self.assertEqual(self.calls[-2:], ["clear", "close"])
 
     def test_only_approved_flow_then_close(self):
         self.assertEqual(self.run_handoff(), "native_owner_verified")

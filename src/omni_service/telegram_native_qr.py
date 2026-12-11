@@ -17,7 +17,7 @@ def _kind(value):
 
 
 def authorize_test_profile(*, enabled=False, confirmed=False, scope=None,
-                           profile=None, open_transport=None, display=None):
+                           profile=None, open_transport=None, display=None, not_after=None):
     """Run on a prepared empty test profile with an injected, scoped transport.
 
     The transport context must initialize and close one client, pin its native
@@ -34,6 +34,9 @@ def authorize_test_profile(*, enabled=False, confirmed=False, scope=None,
             r"telegram-native-test-[a-z0-9][a-z0-9-]{7,47}", Path(profile).name):
         raise ChannelError("native_profile_invalid")
 
+    if not_after is not None and (type(not_after) is not int or not_after <= time.time()):
+        raise ChannelError("native_qr_scope_expired")
+
     fd = None
     try:
         try:
@@ -46,9 +49,9 @@ def authorize_test_profile(*, enabled=False, confirmed=False, scope=None,
         verified = False
         try:
             with open_transport(f"/proc/self/fd/{fd}") as td:
-                _exchange(td, scope.owner_id, display)
+                _exchange(td, scope.owner_id, display, not_after)
                 verified = True
-            if not verified:
+            if not verified or (not_after is not None and time.time() >= not_after):
                 raise ValueError
         except Exception:
             # Even renderer/transport exceptions may contain a link. Expose
@@ -60,29 +63,36 @@ def authorize_test_profile(*, enabled=False, confirmed=False, scope=None,
             os.close(fd)
 
 
-def _exchange(td, owner_id, display):
-    initial = td.call("getAuthorizationState", timeout=5)
+def _exchange(td, owner_id, display, not_after):
+    deadline = time.monotonic() + 180
+    if not_after is not None:
+        deadline = min(deadline, time.monotonic() + not_after - time.time())
+
+    def remaining(limit):
+        seconds = deadline - time.monotonic()
+        if seconds <= 0 or (not_after is not None and time.time() >= not_after):
+            raise ValueError
+        return min(limit, seconds)
+
+    initial = td.call("getAuthorizationState", timeout=remaining(5))
     if _kind(initial) != "authorizationStateWaitPhoneNumber":
         raise ValueError
-    if _kind(td.call("requestQrCodeAuthentication", other_user_ids=[], timeout=8)) != "ok":
+    if _kind(td.call("requestQrCodeAuthentication", other_user_ids=[], timeout=remaining(8))) != "ok":
         raise ValueError
-    state = td.next_state(initial, timeout=8)
-    deadline = time.monotonic() + 180
+    state = td.next_state(initial, timeout=remaining(8))
     shown = False
     while _kind(state) == "authorizationStateWaitOtherDeviceConfirmation":
         link = state.get("link")
-        if (type(link) is not str or len(link) > 1024 or not _QR_LINK.fullmatch(link)
-                or (remaining := deadline - time.monotonic()) <= 0):
+        if (type(link) is not str or len(link) > 1024 or not _QR_LINK.fullmatch(link)):
             raise ValueError
+        remaining(180)
         with display(link):
             shown = True
-            after_display = deadline - time.monotonic()
-            if after_display <= 0:
-                raise ValueError
-            state = td.next_state(state, timeout=min(remaining, after_display))
+            state = td.next_state(state, timeout=remaining(180))
     if not shown or _kind(state) != "authorizationStateReady":
         raise ValueError
-    owner = td.call("getMe", timeout=5)
+    owner = td.call("getMe", timeout=remaining(5))
+    remaining(5)
     if (_kind(owner) != "user" or type(owner.get("id")) is not int
             or owner["id"] != owner_id or _kind(owner.get("type")) != "userTypeRegular"):
         raise ValueError

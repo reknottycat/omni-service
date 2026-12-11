@@ -1,6 +1,7 @@
 """Admin HTTP identity, authorization and publication boundaries."""
 
 from contextlib import closing
+from urllib.parse import quote
 import http.client
 import json
 import threading
@@ -8,7 +9,10 @@ import unittest
 from types import SimpleNamespace
 
 from omni_service.admin_web import create_admin_server
-from omni_service.models import ChannelError
+from omni_service.models import ChannelError, InboundEvent
+from omni_service.service import Service
+from omni_service.simulation import FakePlatforms
+from omni_service.transport import HttpTransport
 
 
 class FakeIdentity:
@@ -25,7 +29,7 @@ class FakeIdentity:
         return "mock-session=admin; Path=/; HttpOnly", self.clear_state_cookie()
 
     def read_session(self, value):
-        if value in ("admin", "staff"):
+        if value in ("admin", "staff", "employee-admin", "employee-staff"):
             return SimpleNamespace(user_id=value, csrf_token="csrf-" + value)
         return None
 
@@ -160,3 +164,83 @@ class AdminHTTPTests(unittest.TestCase):
         self.request("/admin/api/welcome/publish", body={"version": result["version"]}, user="admin")
         self.request("/admin/api/welcome/rollback", body={"version": "old"}, user="admin")
         self.assertEqual(self.service.calls[-2:], [("publish", "admin", "fixture-version"), ("rollback", "admin", "old")])
+
+
+class MessageTraceHTTPTests(unittest.TestCase):
+    def test_scoped_trace_through_real_http_handler(self):
+        platforms = self.enterContext(FakePlatforms())
+        transport = HttpTransport(platforms.urls)
+        svc = Service(':memory:', transport, members=('employee-admin', 'employee-staff'))
+        self.addCleanup(svc.close)
+        svc.configure_management(['employee-admin'])
+        server = create_admin_server(svc, FakeIdentity(), None)
+        thread = threading.Thread(target=server.serve_forever,
+                                  kwargs={'poll_interval': .01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def get(cid, user=None, suffix=''):
+            headers = {'Cookie': 'mock-session=' + user} if user else {}
+            with closing(http.client.HTTPConnection(*server.server_address, timeout=3)) as conn:
+                conn.request('GET', '/admin/api/message-trace/' + cid + suffix, headers=headers)
+                with conn.getresponse() as response:
+                    self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                    return response.status, json.loads(response.read())
+
+        def contact(account):
+            result = svc.ingest(InboundEvent('telegram', account, 'incoming', '101', '101', '5',
+                                            text='客户私密正文', sender_name='Same name', language_hint='zh'))
+            cid = result['conversation_id']
+            svc.handoff(cid)
+            svc.drain()
+            return cid, svc.get_conversation(cid)['room_id']
+
+        one, room_one = contact('logistics-binding')
+        two, room_two = contact('other-binding')
+        self.assertNotEqual((one, room_one), (two, room_two))
+        self.assertNotEqual(room_one, room_two)
+        events = []
+        for index, room in enumerate((room_one, room_two)):
+            if index:
+                platforms.fail_next('telegram', 'send', status=403, body={'ok': False})
+            events.append(svc.ingest(InboundEvent('feishu', 'team', f'evt-{index}', room, 'employee-staff',
+                                                 'same-source-id', text='客服私密正文')))
+            svc.drain()
+
+        self.assertEqual(get(one)[0], 401)
+        self.assertEqual(get(one, 'employee-staff')[0], 403)
+        self.assertEqual(get('missing', 'employee-admin')[0], 404)
+        self.assertEqual(get(one, 'employee-admin', '?bad=1')[0], 400)
+        for cid, room, account, event, expected_state in zip(
+                (one, two), (room_one, room_two), ('logistics-binding', 'other-binding'),
+                events, ('sent', 'failed')):
+            status, data = get(cid, 'employee-admin', '?message=' + quote('same-source-id'))
+            self.assertEqual(status, 200)
+            self.assertEqual(data['current_binding']['account_id'], account)
+            self.assertEqual(data['current_binding']['room_id'], room)
+            msg, = data['messages']
+            self.assertEqual((msg['id'], msg['author_id'], msg['direction']),
+                             (event['message_id'], 'employee-staff', 'outbound'))
+            self.assertEqual((msg['route_at_capture']['account_id'], msg['route_at_capture']['room_id']),
+                             (account, room))
+            step, = msg['delivery']
+            self.assertEqual((step['channel'], step['status']), ('telegram', expected_state))
+            self.assertEqual(bool(step['external_id']), expected_state == 'sent')
+            self.assertEqual(bool(step['last_error']), expected_state == 'failed')
+            self.assertNotIn('私密正文', json.dumps(get(cid, 'employee-admin')[1], ensure_ascii=False))
+        self.assertEqual(get(one, 'employee-admin', '?message=' + events[1]['message_id'])[1]['messages'], [])
+        self.assertEqual(get(one, 'employee-admin', '?message=5')[1]['messages'][0]['author_id'], '101')
+
+        # A later room change must not rewrite a recorded route. A legacy row has no snapshot.
+        with svc.store.transaction() as db:
+            db.execute("UPDATE conversations SET room_id='fixture-replacement' WHERE id=?", (one,))
+            db.execute("DELETE FROM message_routes WHERE message_id IN "
+                       "(SELECT id FROM messages WHERE conversation_id=? AND source_id='5')", (one,))
+        history = get(one, 'employee-admin')[1]
+        self.assertEqual(history['current_binding']['room_id'], 'fixture-replacement')
+        recorded = next(msg for msg in history['messages'] if msg['id'] == events[0]['message_id'])
+        legacy = next(msg for msg in history['messages'] if msg['source_id'] == '5')
+        self.assertEqual(recorded['route_at_capture']['room_id'], room_one)
+        self.assertIsNone(legacy['route_at_capture'])

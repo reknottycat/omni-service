@@ -11,6 +11,8 @@ Telegram–飞书团队接入见[团队部署](docs/personal-deployment.md)，�
 全新 DGX / Ubuntu 24.04 的自动依赖安装、固定版本离线发行包和干净环境测试见
 [全新 Linux 安装](docs/dgx-clean-install.md)。安装准备与真实扫码授权、服务启动分别执行。
 
+在 Codex 中可用 `$omni-service-onboarding` 复用接入和验收流程。[OmniService 接入 Skill](.agents/skills/omni-service-onboarding/SKILL.md)
+
 本仓库当前交付可运行的协议与会话验收台。HTTP webhook、渠道适配、SQLite 队列、会话状态及出站 HTTP 都执行实际代码；平台接收端和 AI/翻译使用确定性模拟服务。**这不是已接通真实账号的生产部署。**
 
 - 模拟 Telegram / MAX / WhatsApp：一账号多客户、账号和客户隔离、批量回调与去重。
@@ -33,7 +35,20 @@ cd omni-service
 bash scripts/acceptance.sh
 ```
 
-结果写入 `artifacts/acceptance.json` 和 `artifacts/acceptance.log`。失败返回非零退出码。报告记录每项测试结果、Linux/Python/SQLite 环境、源文件 SHA256 清单和源码总指纹。默认分支为 `codex/public-release`；历史 PR 的合并状态另行记录。
+结果写入 `artifacts/acceptance.json` 和 `artifacts/acceptance.log`，失败返回非零退出码。复核时使用本次运行生成的报告与日志；环境预检失败可能不会生成新 JSON，不要误读旧报告。
+
+- **判断结果和覆盖范围**：`passed` 为 `true` 才表示本轮通过；要求 `tests > 0`、`failures` / `errors` / `skipped` 均为 `0`，且 `source_consistent` 为 `true`。`cases` 列出实际执行的检查，每项包含 `test`（完整测试 ID）、`status` 和 `seconds`；它是测试清单，不是 AC ID 覆盖表。`environment` 记录 Linux、Python 和 SQLite 等环境信息，`generated_at` 记录报告生成时间。
+- **定位失败检查**：在 `cases` 中查找 `status` 为 `failed` 或 `error` 的条目，用其 `test` 在 `artifacts/acceptance.log` 中定位对应检查及 traceback；`skipped` 表示跳过，也不满足通过条件。若没有对应条目，继续查看日志中的预检或运行异常。
+- **核对被测源码**：`source_commit` 默认取运行时的 Git HEAD，也可由 `OMNI_SOURCE_COMMIT` 环境变量指定，不能单凭它证明工作树内容。`source_files` 的每项 `path` / `sha256` 可用 `sha256sum <path>` 逐文件比对；`source_sha256` 是对该有序清单按 `json.dumps(files, sort_keys=True).encode()` 序列化后计算的 SHA256，并非文件哈希的简单拼接。在仓库根目录运行下列命令可用同一算法复算总指纹，与报告的 `source_sha256` 比较：
+
+  ```bash
+  python3 -c 'from scripts.run_acceptance import source_manifest; print(source_manifest()[0])'
+  ```
+
+  清单覆盖 `src`、`tests`、`scripts`、`deploy`、`config`、`fixtures`、`.github/workflows` 下除 Python 缓存及 `.pyc` / `.pyo` 外的文件，以及存在的 `requirements-onboarding.txt` / `requirements-onboarding.lock`；不包含 README。`source_consistent` 只表示测试前后总指纹一致，不表示工作树无未提交修改。
+- **区分模拟与真实接入**：确认 `scope` 为 `P0-linux-mock`、`mode` 为 `simulation`，并阅读 `limits`。通过表示 Linux 模拟验收通过；平台接收端、翻译和 AI 使用模拟服务，不证明真实账号接通、生产容量、模型质量或完整媒体转存已完成。真实接入范围另见[团队部署](docs/personal-deployment.md)与[后续范围](docs/acceptance.md#模拟边界与完整产品待办)，远端 CI 和 PR 合并状态也须分别核对。
+
+默认分支为 `codex/public-release`；历史 PR 的合并状态另行记录。
 
 查看三个渠道的完整模拟对话：
 
@@ -84,10 +99,10 @@ flowchart TD
 | `sent` | 平台接口确认接收并返回消息 ID；不代表客户已读 |
 | `deleted` | 平台明确确认删除 |
 | `unsupported` | 当前接口没有发送后撤回能力 |
-| `failed` | 明确失败，原发送结果不被篡改 |
+| `failed` | 操作明确失败；单看此状态不能判断平台是否收到发送请求。撤回失败不会改写原发送结果 |
 | `delivery_unknown` / outbox `unknown` | 请求结果不确定，保留核对依据且不自动重发 |
 | `translation_unavailable` | 模拟语料无对应译文，已提示员工且没有发送原文冒充译文 |
-| `blocked_window` | WhatsApp 普通消息超出客服窗口，等待后续模板能力 |
+| `blocked_window` | 消息在向平台提交发送请求前被渠道窗口规则拦截，并非平台收到请求后投递失败。WhatsApp 普通消息超出客服窗口时，等待后续模板能力；Telegram Business 代发窗口过期时，投递记录可显示 `failed`，错误码为 `blocked_window` |
 | `media_pending` | 附件尚待目的平台上传，不能当作已转发 |
 
 ## 验收、进度和依据

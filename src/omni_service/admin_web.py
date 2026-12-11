@@ -167,6 +167,20 @@ def create_admin_server(service, identity, templates, *, host="127.0.0.1", port=
                     return self.json(200, {**state, "user_id": session.user_id, "csrf_token": session.csrf_token})
                 except ChannelError as exc:
                     return self.fail(exc)
+            if route.path.startswith(_BASE + "api/message-trace/"):
+                try:
+                    session = self.session()
+                    cid = unquote(route.path.removeprefix(_BASE + "api/message-trace/"))
+                    query = parse_qs(route.query, max_num_fields=1, strict_parsing=True)
+                    if set(query) - {"message"} or not cid or "/" in cid or len(cid) > 160:
+                        raise ChannelError("invalid_payload")
+                    message_id = query.get("message", [None])[0]
+                    if message_id and len(message_id) > 240:
+                        raise ChannelError("invalid_payload")
+                    data = service.admin_message_trace(session.user_id, cid, message_id)
+                    return self.json(200, data)
+                except (ChannelError, ValueError) as exc:
+                    return self.fail(exc)
             return self.json(404, {"error": "not_found"})
 
         def do_POST(self):

@@ -197,6 +197,35 @@ class Management:
                                          for row in db.execute('SELECT version,created_at,published_at FROM welcome_versions ORDER BY created_at DESC')]
                     if role == 'admin' else [], 'published_welcome_version': published}
 
+    def admin_message_trace(self, actor, cid, message_id=None):
+        # This is a read-only projection, not a reconstruction of historical bindings.
+        with self.store.lock:
+            db = self.store.db
+            self._require_admin(db, actor)
+            binding = db.execute('''SELECT id,channel,account_id,chat_id,user_id,room_id,room_status
+                                   FROM conversations WHERE id=?''', (cid,)).fetchone()
+            if binding is None:
+                raise ChannelError('not_found')
+            fields = """SELECT id, direction, source_channel, source_id, author_id,
+                               status, recall_status, parent_id, created_at
+                        FROM messages WHERE conversation_id=?"""
+            if message_id:
+                rows = db.execute(fields + ' AND (id=? OR source_id=?) ORDER BY rowid DESC LIMIT 30',
+                                  (cid, message_id, message_id)).fetchall()
+            else:
+                rows = db.execute(fields + ' ORDER BY rowid DESC LIMIT 30', (cid,)).fetchall()
+            messages = []
+            for row in rows:
+                steps = db.execute('''SELECT id, channel, operation, status, attempts,
+                                              last_error, external_id
+                                       FROM outbox WHERE conversation_id=? AND message_id=?
+                                       ORDER BY id''', (cid, row['id']))
+                route = db.execute('''SELECT channel,account_id,chat_id,user_id,room_id
+                                      FROM message_routes WHERE message_id=?''', (row['id'],)).fetchone()
+                messages.append({**dict(row), 'route_at_capture': dict(route) if route is not None else None,
+                                 'delivery': [dict(step) for step in steps]})
+            return {'current_binding': dict(binding), 'messages': messages}
+
     def admin_set_command_policy(self, actor, command, policy):
         with self.store.transaction() as db:
             self._require_admin(db, actor)

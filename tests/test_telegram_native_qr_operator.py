@@ -1,6 +1,8 @@
 from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
+import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +12,27 @@ from omni_service import telegram_native_qr_operator as op
 
 
 class QrOperatorTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux terminal ownership check")
+    def test_foreground_terminal_and_redirected_stderr(self):
+        import pty
+
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                os.environ["TERM"] = "xterm-256color"
+                if not op._terminal_ready():
+                    os._exit(10)
+                with open(os.devnull, "wb") as target:
+                    os.dup2(target.fileno(), 2)
+                    os._exit(11 if op._terminal_ready() else 0)
+            except Exception:
+                os._exit(12)
+        try:
+            _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+        finally:
+            os.close(master)
+
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)

@@ -23,7 +23,7 @@ References: [TDLib modern JSON receiver contract](https://core.telegram.org/tdli
 
 Use `telegram_native_preflight.readiness(enabled=True, scope=StaffScope(...), library=..., sha256=...)` on Linux with a locally reviewed scope and pinned TDLib binary. Without enabling it, the helper returns `disabled` without opening a socket or starting a process. Without an exact account/peer/app/room/staff tuple it returns `scope_required`. The fresh process accepts only a framed, scope-bound `preflight` request over its inherited anonymous Unix socket. No profile, credentials, message, raw RPC, or external listener are accepted. It does not receive the identifiers themselves.
 
-On a clean probe, `authorization_required` means the unconfigured client reached the expected initial state and confirmed close. It does **not** mean ready to scan: approval must still be bound to a new persistent profile, a verified intended owner and test peer, and a separately implemented authorization handoff. `probe_failed` means the binary, process or clean close could not be verified; it triggers no retry or account access.
+On a clean probe, `authorization_required` means the unconfigured client reached the expected initial state and confirmed close. It does **not** mean ready to scan: approval must still be bound to a new persistent profile, a verified intended owner and test peer, and the separate operator handoff below. `probe_failed` means the binary, process or clean close could not be verified; it triggers no retry or account access.
 
 ### Prepare an empty profile (DGX/Linux, no credentials)
 
@@ -103,3 +103,37 @@ test profiles and exactly one authorized plain-text send from the bound Feishu
 test room to the verified Telegram private peer after more than 24 hours,
 with one matching receipt and no duplicate. This change does not authorize
 login, binding changes, live testing or deployment.
+
+### Isolated QR operator handoff
+
+The operator is disabled by default. Work from the reviewed checkout on DGX with a
+private, foreground Linux terminal that is not recorded or shared. Verify the pinned
+TDLib binary and optional local QR encoder in that environment, and prepare a new
+empty profile as above. Before any live action, have the owner and operator confirm one
+Telegram test account, one different private test peer, the Feishu test app and room,
+and the authorized staff identity. A private regular 0600 scope JSON must contain
+exactly `purpose: "isolated-telegram-qr-test"`, Unix integer `expires_at` no more than
+30 minutes ahead, and `owner_id`, `peer_id`, `app_id`, `room_id`, `staff_id`.
+The Feishu fields record the approved scope; the QR step does not verify its roster.
+
+Use the following command first without the enable flag. Expected output is
+`disabled` with exit 2. In an isolated rehearsal, use synthetic IDs and a nonexistent
+application-file path, add the enable flag, and deliberately decline at the hidden
+confirmation prompt. Expect `test_qr_not_confirmed` with exit 2, no key prompt, no
+QR and a still-empty profile. Rehearsal does not require credentials or network login.
+
+```sh
+python -m omni_service.telegram_native_qr_operator \\
+  --scope-file /private/test/scope.json --profile /private/test/telegram-native-test-trial-01 \\
+  --library /absolute/path/libtdjson.so --sha256 VERIFIED_BINARY_SHA256 \\
+  --application-file /private/test/telegram-app.json
+```
+
+Only after separately scoped owner approval, add `--enable-isolated-test-qr` and type
+`AUTHORIZE TEST ACCOUNT ONLY` in the private terminal. Enter the dedicated 64-hex profile
+key only at the hidden prompt. Do not copy the QR, application credentials or key into
+chat, logs or command arguments. Stop on expiry, unexpected state, wrong identity or
+uncertain result; a local failure does not revoke a remote device automatically. The
+owner can revoke the exact test device in Telegram before a fresh attempt. A verified
+owner is not a delivery receipt: reopening and the separately approved single >24-hour
+Feishu-to-Telegram send with one receipt and no restart replay are later checks.

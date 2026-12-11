@@ -43,7 +43,7 @@ def _scope_file(path):
 def _terminal_ready():
     try:
         return (sys.platform.startswith("linux") and os.isatty(0) and os.isatty(2)
-                and os.path.sameopenfile("/proc/self/fd/0", "/proc/self/fd/2")
+                and os.path.sameopenfile(0, 2)
                 and os.tcgetpgrp(0) == os.getpgrp()
                 and os.fstat(0).st_uid == os.geteuid()
                 and os.environ.get("TERM", "") not in ("", "dumb"))

@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass
 import fcntl
 import json
 import math
+import os
+import sqlite3
 from pathlib import Path
 import threading
 from typing import Protocol
@@ -99,14 +101,17 @@ class PrivateTextBridge(Service):
         self._connected = False
         self._started = False
         self._closed = False
-        # Lock the DB inode itself: no removable lock-file race. Dedicated DB only.
-        self._owner_file = Path(db_path).open('a+b')
         try:
-            fcntl.flock(self._owner_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self._owner_file.close()
-            raise ChannelError('driver_database_in_use') from None
-        try:
+            # Acquire exclusive lock BEFORE preflight to ensure continuous lock
+            self._owner_file = Path(db_path).open('a+b')
+            try:
+                fcntl.flock(self._owner_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                self._owner_file.close()
+                raise ChannelError('driver_database_in_use') from None
+            # Now run preflight with lock held; preflight checks file but doesn't open DB
+            self._preflight_database(db_path, binding)
+            # Keep the same inode lock through Store initialization and bridge close.
             options = {'clock': clock} if clock else {}
             super().__init__(db_path, None, members=binding.staff_ids, language=language, **options)
             frozen = json.dumps(asdict(binding), sort_keys=True)
@@ -114,13 +119,9 @@ class PrivateTextBridge(Service):
             self.chat_key = _key('private', binding.chat_id)
             self.cid = 'private-driver:' + _key('max', binding.account_id, 'private', binding.chat_id)
             with self.store.transaction() as db:
-                db.execute('''CREATE TABLE IF NOT EXISTS private_driver_binding (
-                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding TEXT NOT NULL,
-                    revoked INTEGER NOT NULL DEFAULT 0)''')
+                db.execute('CREATE TABLE IF NOT EXISTS private_driver_binding (singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)')
                 saved = db.execute('SELECT * FROM private_driver_binding').fetchone()
                 if saved is None:
-                    if db.execute('SELECT 1 FROM conversations').fetchone():
-                        raise ChannelError('driver_database_not_empty')
                     db.execute('INSERT INTO private_driver_binding(singleton,binding) VALUES(1,?)', (frozen,))
                     db.execute('''INSERT INTO conversations
                         (id,channel,account_id,chat_id,user_id,recipient_type,mode,room_id,room_status,created_at)
@@ -135,8 +136,77 @@ class PrivateTextBridge(Service):
         except BaseException:
             if hasattr(self, 'store'):
                 super().close()
-            self._owner_file.close()
+            if hasattr(self, '_owner_file'):
+                self._owner_file.close()
             raise
+
+    def _preflight_database(self, db_path: str, binding: PrivateBinding) -> None:
+        """Read-only preflight: verify SQLite identity and binding before full init.
+
+        Runs after lock acquisition but before opening the database for writes.
+        Rejects non-SQLite files, existing unrelated databases, and binding mismatches.
+        """
+        path = Path(db_path)
+        # File is already open via _owner_file. Use fstat to check size.
+        # Zero bytes = uninitialized DB (just created with 'a+b'), allow Store to bootstrap.
+        file_size = os.fstat(self._owner_file.fileno()).st_size
+        if file_size == 0:
+            for suffix in ('-wal', '-journal'):
+                sidecar = Path(str(path) + suffix)
+                try:
+                    if sidecar.stat().st_size > 0:
+                        raise ChannelError('driver_database_invalid')
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    raise ChannelError('driver_database_invalid') from None
+            return
+
+        # Read-only check: verify file is valid SQLite
+        with path.open('rb') as f:
+            header = f.read(16)
+        if len(header) < 16 or header != b'SQLite format 3\x00':
+            raise ChannelError('driver_database_not_sqlite')
+
+        # Files with exactly 16 bytes (header only, no pages) are invalid
+        # and must be rejected. Store cannot open them.
+        if file_size == 16:
+            raise ChannelError('driver_database_not_sqlite')
+
+        # For non-empty valid SQLite files, read-only check: verify binding matches
+        # Use escaped read-only URI to preserve SQLite internal checks
+        # The OS-level flock we hold prevents concurrent writers
+        try:
+            conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+            try:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                # Check if private_driver_binding table exists
+                cursor.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='private_driver_binding'")
+                binding_table_exists = cursor.fetchone() is not None
+
+                if binding_table_exists:
+                    # Database exists, check binding matches
+                    cursor.execute('SELECT binding FROM private_driver_binding WHERE singleton=1')
+                    row = cursor.fetchone()
+                    if row is None:
+                        # Table exists but no binding - treat as invalid
+                        raise ChannelError('driver_database_invalid')
+                    # Compare using sorted JSON to handle staff_ids tuple/list round-trip
+                    saved_json = row['binding']
+                    current_json = json.dumps(asdict(binding), sort_keys=True)
+                    if saved_json != current_json:
+                        raise ChannelError('driver_binding_mismatch')
+                else:
+                    # An initialized database must carry our binding marker, even
+                    # when its schema contains no user tables (for example user_version).
+                    raise ChannelError('driver_database_not_empty')
+            finally:
+                conn.close()
+        except sqlite3.DatabaseError:
+            # File is not a valid SQLite database (truncated, corrupted, etc.)
+            raise ChannelError('driver_database_not_sqlite')
 
     def _authorized(self):
         with self.store.lock:
@@ -277,4 +347,5 @@ class PrivateTextBridge(Service):
             finally:
                 self._connected = False
                 super().close()
-                self._owner_file.close()
+                if hasattr(self, '_owner_file'):
+                    self._owner_file.close()

@@ -35,6 +35,12 @@ class SetupPersonalTest(unittest.TestCase):
         self.py = self.tools / "sdk" / "bin" / "python"
         self.binary = self.tools / ("libtdjson.dylib" if sys.platform == "darwin" else "libtdjson.so")
 
+    def write_app_credentials(self, path=None, api_hash="a" * 32):
+        path = path or self.root / "telegram-application.json"
+        path.write_text(json.dumps({"api_id": 123, "api_hash": api_hash}))
+        path.chmod(0o600)
+        return path
+
     def test_prepare_does_not_invoke_account_entry(self):
         with (patch.object(setup, "_run") as run,
               patch("omni_service.onboarding_tools.ensure_lark_cli", return_value=self.tools) as lark,
@@ -59,6 +65,7 @@ class SetupPersonalTest(unittest.TestCase):
             external.assert_not_called()
 
     def test_configure_executes_private_interpreter_and_fixed_paths(self):
+        saved_credentials = self.write_app_credentials()
         with (patch.object(setup, "_run"),
               patch("omni_service.onboarding_tools.ensure_lark_cli", return_value=self.tools),
               patch.object(setup, "ensure_sdk", return_value=self.py),
@@ -71,6 +78,36 @@ class SetupPersonalTest(unittest.TestCase):
         self.assertEqual(command[-4:], ("--config", self.root / "personal.json",
                                         "--secrets-file", self.root / "credentials.env"))
         self.assertEqual(command[command.index("--tdlib-library") + 1], str(self.binary))
+        self.assertEqual(command[command.index("--tdlib-app-credentials") + 1],
+                         str(saved_credentials))
+
+    def test_explicit_application_credentials_take_precedence(self):
+        saved_credentials = self.write_app_credentials(api_hash="a" * 32)
+        explicit_credentials = self.root / "operator-selected.json"
+        with (patch.object(setup, "_run"),
+              patch("omni_service.onboarding_tools.ensure_lark_cli", return_value=self.tools),
+              patch.object(setup, "ensure_sdk", return_value=self.py),
+              patch.object(setup, "ensure_tdlib", return_value=self.binary),
+              patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as external):
+            result = setup.main(["support", "configure", "--", "--telegram-owner", "@example",
+                                 "--tdlib-app-credentials", str(explicit_credentials)])
+        self.assertEqual(result, 0)
+        command = external.call_args.args[0]
+        self.assertEqual(command[command.index("--tdlib-app-credentials") + 1],
+                         str(explicit_credentials))
+        self.assertNotIn(str(saved_credentials), command)
+
+    def test_invalid_stored_application_credentials_stop_before_onboarding(self):
+        stored = self.root / "telegram-application.json"
+        stored.write_text("not-json")
+        stored.chmod(0o600)
+        with (patch.object(setup, "_run"),
+              patch("omni_service.onboarding_tools.ensure_lark_cli", return_value=self.tools),
+              patch.object(setup, "ensure_sdk", return_value=self.py),
+              patch.object(setup, "ensure_tdlib", return_value=self.binary),
+              patch.object(setup.subprocess, "run") as external):
+            self.assertEqual(setup.main(["support", "configure", "--", "--telegram-owner", "@example"]), 1)
+        external.assert_not_called()
 
     def test_invalid_bundle_rejected_before_any_instance_files(self):
         bundle = self.root / "invalid.tar.gz"

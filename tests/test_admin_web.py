@@ -4,6 +4,7 @@ from contextlib import closing
 from urllib.parse import quote
 import http.client
 import json
+from pathlib import Path
 import threading
 import unittest
 from types import SimpleNamespace
@@ -244,3 +245,57 @@ class MessageTraceHTTPTests(unittest.TestCase):
         legacy = next(msg for msg in history['messages'] if msg['source_id'] == '5')
         self.assertEqual(recorded['route_at_capture']['room_id'], room_one)
         self.assertIsNone(legacy['route_at_capture'])
+
+        # Feishu helper sends intentionally have no message_id; associate only
+        # the exact known keys for this message and its own conversation.
+        with svc.store.transaction() as db:
+            first_id = db.execute('SELECT id FROM messages WHERE conversation_id=? AND source_id=?',
+                                  (one, 'same-source-id')).fetchone()['id']
+            second_id = db.execute('SELECT id FROM messages WHERE conversation_id=? AND source_id=?',
+                                   (two, 'same-source-id')).fetchone()['id']
+            helper_ids = []
+            for index, prefix in enumerate(('owner:', 'media-caption:', 'history-ai:',
+                                            'delete-ai-history:', 'staff-sent:')):
+                cursor = db.execute('''INSERT INTO outbox(
+                    operation_key,conversation_id,message_id,channel,operation,payload,
+                    status,attempts,available_at,external_id)
+                    VALUES(?,?,NULL,'feishu',?,?, 'sent',1,1000,?)''',
+                    (prefix + first_id, one, 'delete' if index == 3 else 'send',
+                     '{"fixture":true}', f'feishu-helper-{index}'))
+                helper_ids.append(cursor.lastrowid)
+            foreign = db.execute('''INSERT INTO outbox(
+                operation_key,conversation_id,message_id,channel,operation,payload,
+                status,attempts,available_at,external_id)
+                VALUES(?,?,NULL,'feishu','send','{"fixture":true}','sent',1,1000,'foreign-helper')''',
+                                 ('staff-sent:' + second_id, two)).lastrowid
+            # Record an independent Telegram deletion receipt and status snapshot.
+            db.execute("UPDATE messages SET recall_status='deleted' WHERE id=?", (first_id,))
+            db.execute('''INSERT INTO outbox(
+                operation_key,conversation_id,message_id,channel,operation,payload,
+                status,attempts,available_at,external_id)
+                VALUES(?,?,?,'telegram','delete','{"fixture":true}','sent',1,1000,'telegram-delete-receipt')''',
+                       ('trace-delete:' + first_id, one, first_id))
+
+        def snapshot(table):
+            with svc.store.lock:
+                return [tuple(row) for row in svc.store.db.execute(
+                    f'SELECT * FROM {table} ORDER BY rowid')]
+
+        messages_before, outbox_before = snapshot('messages'), snapshot('outbox')
+        status, traced = get(one, 'employee-admin', '?message=' + quote('same-source-id'))
+        self.assertEqual(status, 200)
+        traced_message, = traced['messages']
+        self.assertEqual(traced_message['recall_status'], 'deleted')
+        self.assertEqual({step['id'] for step in traced_message['delivery']} & set(helper_ids),
+                         set(helper_ids))
+        self.assertNotIn(foreign, {step['id'] for step in traced_message['delivery']})
+        self.assertTrue(any(step['channel'] == 'telegram' and step['external_id']
+                            for step in traced_message['delivery']))
+        self.assertTrue(any(step['channel'] == 'telegram' and step['operation'] == 'delete'
+                            and step['external_id'] == 'telegram-delete-receipt'
+                            for step in traced_message['delivery']))
+        self.assertEqual(snapshot('messages'), messages_before)
+        self.assertEqual(snapshot('outbox'), outbox_before)
+
+        page = (Path(__file__).resolve().parents[1] / 'src' / 'omni_service' / 'admin_page.html').read_text()
+        self.assertIn("msg.source_channel === 'telegram' ? 'Telegram → 飞书'", page)

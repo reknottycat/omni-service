@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 import fcntl
 import json
 import math
+import os
 import sqlite3
 from pathlib import Path
 import threading
@@ -110,8 +111,7 @@ class PrivateTextBridge(Service):
                 raise ChannelError('driver_database_in_use') from None
             # Now run preflight with lock held; preflight checks file but doesn't open DB
             self._preflight_database(db_path, binding)
-            # Store may need to bootstrap a header-only file (16 bytes = empty DB)
-            # or create a fresh zero-byte file. Keep lock held during this.
+            # Keep the same inode lock through Store initialization and bridge close.
             options = {'clock': clock} if clock else {}
             super().__init__(db_path, None, members=binding.staff_ids, language=language, **options)
             frozen = json.dumps(asdict(binding), sort_keys=True)
@@ -147,27 +147,34 @@ class PrivateTextBridge(Service):
         Rejects non-SQLite files, existing unrelated databases, and binding mismatches.
         """
         path = Path(db_path)
-        # Missing file = new database; Store will create it.
-        if not path.exists():
+        # File is already open via _owner_file. Use fstat to check size.
+        # Zero bytes = uninitialized DB (just created with 'a+b'), allow Store to bootstrap.
+        file_size = os.fstat(self._owner_file.fileno()).st_size
+        if file_size == 0:
+            for suffix in ('-wal', '-journal'):
+                sidecar = Path(str(path) + suffix)
+                try:
+                    if sidecar.stat().st_size > 0:
+                        raise ChannelError('driver_database_invalid')
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    raise ChannelError('driver_database_invalid') from None
             return
-        # Read-only check: verify file is SQLite (first 16 bytes)
+
+        # Read-only check: verify file is valid SQLite
         with path.open('rb') as f:
             header = f.read(16)
         if len(header) < 16 or header != b'SQLite format 3\x00':
             raise ChannelError('driver_database_not_sqlite')
 
-        # Verify file size
-        file_size = path.stat().st_size
-        if file_size < 16:
+        # Files with exactly 16 bytes (header only, no pages) are invalid
+        # and must be rejected. Store cannot open them.
+        if file_size == 16:
             raise ChannelError('driver_database_not_sqlite')
 
-        # Files exactly 16 bytes are header-only empty databases - accept them
-        # Store will bootstrap these into full databases
-        if file_size == 16:
-            return
-
-        # For non-empty files, read-only check: verify binding matches
-        # Use escaped read-only URI (no nolock to preserve SQLite internal checks)
+        # For non-empty valid SQLite files, read-only check: verify binding matches
+        # Use escaped read-only URI to preserve SQLite internal checks
         # The OS-level flock we hold prevents concurrent writers
         try:
             conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
@@ -192,15 +199,9 @@ class PrivateTextBridge(Service):
                     if saved_json != current_json:
                         raise ChannelError('driver_binding_mismatch')
                 else:
-                    # No binding table - check if it's a fresh empty DB or an unrelated DB
-                    # Reject if user tables exist (not system tables like sqlite_)
-                    # This allows tests to create temp tables without triggering rejection
-                    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-                    tables = cursor.fetchall()
-                    if tables:
-                        # Has user tables but no binding table = unrelated database
-                        raise ChannelError('driver_database_not_empty')
-                    # Fresh empty DB or only system tables - allowed
+                    # An initialized database must carry our binding marker, even
+                    # when its schema contains no user tables (for example user_version).
+                    raise ChannelError('driver_database_not_empty')
             finally:
                 conn.close()
         except sqlite3.DatabaseError:
@@ -346,4 +347,5 @@ class PrivateTextBridge(Service):
             finally:
                 self._connected = False
                 super().close()
-                self._owner_file.close()
+                if hasattr(self, '_owner_file'):
+                    self._owner_file.close()

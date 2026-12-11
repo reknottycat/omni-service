@@ -1,7 +1,9 @@
-"""GH-27: public bridge API, durable queue and observed fake platform requests."""
+"""GH-27: public bridge API, durable queue and observed fake platform requests.
+GH-29: database inode flock and preflight validation."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -15,6 +17,11 @@ from omni_service.transport import HttpTransport
 
 
 BINDING = PrivateBinding('test-account', 'raw-chat', 'customer', 'cli_test', 'oc_test', ('ou_test',))
+
+
+def write_header_only_db(path: Path) -> None:
+    """Write exactly 16 bytes - SQLite header but no pages (invalid)."""
+    path.write_bytes(b'SQLite format 3\x00')
 
 
 def customer(**changes):
@@ -317,6 +324,134 @@ class DriverAcceptance(unittest.TestCase):
         self.bridge.receive_feishu(staff())
         self.bridge.drain()
         self.assertEqual(len(self.driver.sent), 1)
+
+    def test_zero_byte_database_creates_new_store(self):
+        # Fresh zero-byte file should work - Store bootstraps it
+        new_path = Path(self.temp) / 'fresh.sqlite3'
+        new_path.write_bytes(b'')
+        new_driver = MemoryDriver()
+        new_feishu = FakeFeishu()
+        bridge = PrivateTextBridge(new_path, new_driver, new_feishu, BINDING, enabled=True)
+        self.addCleanup(bridge.close)
+        bridge.start()
+        bridge.poll_once()
+        bridge.drain()
+        bridge.receive_feishu(staff())
+        bridge.drain()
+        self.assertEqual(len(new_driver.sent), 1)
+        # Verify binding was saved
+        with bridge.store.lock:
+            row = bridge.store.db.execute('SELECT binding FROM private_driver_binding').fetchone()
+            self.assertIsNotNone(row)
+
+
+class DatabasePreflight(unittest.TestCase):
+    def setUp(self):
+        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+
+    def open(self, path, binding=BINDING):
+        return PrivateTextBridge(path, MemoryDriver(), FakeFeishu(), binding, enabled=True)
+
+    def test_header_only_16_byte_file_rejected(self):
+        path = Path(self.temp) / 'header_only.sqlite3'
+        write_header_only_db(path)
+        with self.assertRaisesRegex(ChannelError, 'driver_database_not_sqlite'):
+            self.open(path)
+
+    def test_arbitrary_table_without_binding_rejected(self):
+        path = Path(self.temp) / 'unrelated.sqlite3'
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)')
+            conn.execute('CREATE VIEW user_view AS SELECT * FROM users')
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(ChannelError, 'driver_database_not_empty'):
+            self.open(path)
+
+    def test_view_only_database_without_binding_rejected(self):
+        path = Path(self.temp) / 'view-only.sqlite3'
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute('CREATE VIEW fixture_view AS SELECT 1 AS value')
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(ChannelError, 'driver_database_not_empty'):
+            self.open(path)
+
+    def test_user_version_only_database_without_binding_rejected(self):
+        path = Path(self.temp) / 'user-version.sqlite3'
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute('PRAGMA user_version=1')
+        finally:
+            conn.close()
+        self.assertGreater(path.stat().st_size, 0)
+        with self.assertRaisesRegex(ChannelError, 'driver_database_not_empty'):
+            self.open(path)
+
+    def test_zero_byte_database_with_nonempty_sidecar_rejected(self):
+        for suffix in ('-wal', '-journal'):
+            with self.subTest(suffix=suffix):
+                path = Path(self.temp) / ('sidecar-' + suffix[1:] + '.sqlite3')
+                path.write_bytes(b'')
+                sidecar = Path(str(path) + suffix)
+                sidecar.write_bytes(b'pending database recovery')
+                before = sidecar.read_bytes()
+                with self.assertRaisesRegex(ChannelError, 'driver_database_invalid'):
+                    self.open(path)
+                self.assertEqual(path.read_bytes(), b'')
+                self.assertEqual(sidecar.read_bytes(), before)
+
+    def test_wrong_binding_rejected_without_recovering_inflight_data(self):
+        path = Path(self.temp) / 'wrong_binding.sqlite3'
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute('''CREATE TABLE private_driver_binding(
+                singleton INTEGER PRIMARY KEY, binding TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)''')
+            conn.execute('INSERT INTO private_driver_binding(singleton,binding) VALUES(1,?)',
+                         (json.dumps(asdict(BINDING), sort_keys=True),))
+            conn.execute('''CREATE TABLE conversations(
+                id TEXT PRIMARY KEY, channel TEXT, account_id TEXT, chat_id TEXT, user_id TEXT,
+                recipient_type TEXT, language TEXT, language_at REAL, last_customer_at REAL,
+                mode TEXT, room_id TEXT, room_status TEXT, created_at REAL)''')
+            conn.execute('''INSERT INTO conversations(id,channel,account_id,chat_id,user_id,
+                recipient_type,mode,room_id,room_status,created_at)
+                VALUES('conversation','max','account','chat','customer','private','manual','room','ready',1)''')
+            conn.execute('''CREATE TABLE messages(
+                id TEXT PRIMARY KEY, conversation_id TEXT, source_channel TEXT, source_id TEXT,
+                direction TEXT, author_id TEXT, status TEXT, recall_status TEXT, created_at REAL)''')
+            conn.execute("INSERT INTO messages VALUES('message','conversation','feishu','source','outbound','staff','queued',NULL,1)")
+            conn.execute('''CREATE TABLE outbox(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, operation_key TEXT UNIQUE NOT NULL,
+                conversation_id TEXT NOT NULL, message_id TEXT, channel TEXT NOT NULL,
+                operation TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
+                attempts INTEGER NOT NULL, available_at REAL NOT NULL, last_error TEXT NOT NULL DEFAULT '',
+                external_id TEXT)''')
+            conn.execute("INSERT INTO outbox(operation_key,conversation_id,message_id,channel,operation,payload,status,attempts,available_at) VALUES('out','conversation','message','max','send','{}','inflight',1,1)")
+            conn.commit()
+        finally:
+            conn.close()
+
+        def read_snapshot():
+            conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+            try:
+                return {
+                    table: [tuple(item) for item in conn.execute(f'SELECT * FROM {table} ORDER BY rowid')]
+                    for table in ('private_driver_binding', 'conversations', 'messages', 'outbox')
+                }
+            finally:
+                conn.close()
+
+        bytes_before = path.read_bytes()
+        rows_before = read_snapshot()
+        self.assertEqual(rows_before['outbox'][0][7], 'inflight')
+        with self.assertRaisesRegex(ChannelError, 'driver_binding_mismatch'):
+            self.open(path, replace(BINDING, chat_id='different-chat'))
+        self.assertEqual(path.read_bytes(), bytes_before)
+        self.assertEqual(read_snapshot(), rows_before)
 
 
 if __name__ == '__main__':

@@ -313,9 +313,17 @@ def main(argv=None):
             return 0
         entry = ("import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
                  "runpy.run_module('omni_service.onboarding', run_name='__main__')")
-        if native is not None and args.action == "configure" and any(
-                value.split("=", 1)[0] == "--telegram-owner" for value in options):
+        has_telegram_owner = any(value.split("=", 1)[0] == "--telegram-owner" for value in options)
+        has_app_credentials = any(
+            value.split("=", 1)[0] == "--tdlib-app-credentials" for value in options)
+        if native is not None and args.action == "configure" and has_telegram_owner:
             options += ["--tdlib-library", str(native)]
+            app_credentials_path = root / "telegram-application.json"
+            if not has_app_credentials and (app_credentials_path.exists() or app_credentials_path.is_symlink()):
+                # Validate the stored private file before launching onboarding, then
+                # reuse it instead of prompting the operator a second time.
+                application_credentials(app_credentials_path)
+                options += ["--tdlib-app-credentials", str(app_credentials_path)]
         return subprocess.run((py, "-I", "-B", "-c", entry, ROOT / "src", args.action,
                                *options, "--managed-dependencies", "--config", root / "personal.json",
                                "--secrets-file", root / "credentials.env"), check=False).returncode

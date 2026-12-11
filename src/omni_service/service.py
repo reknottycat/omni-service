@@ -196,6 +196,9 @@ class Service(Management):
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
           (mid, cid, direction, source_channel, source_id, author_id, sender_name,
            text, translated, language, kind, _json(attachments), status, parent_id, self.clock()))
+        db.execute('''INSERT INTO message_routes(message_id,channel,account_id,chat_id,user_id,room_id)
+                      SELECT ?,channel,account_id,chat_id,user_id,room_id FROM conversations WHERE id=?''',
+                   (mid, cid))
         return mid
 
     def _cancel_ai(self, db, cid):

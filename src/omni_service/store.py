@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS messages (
  created_at REAL NOT NULL,
  UNIQUE(conversation_id, source_channel, source_id)
 );
+CREATE TABLE IF NOT EXISTS message_routes (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id),
+ channel TEXT NOT NULL, account_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+ user_id TEXT NOT NULL, room_id TEXT
+);
 CREATE TABLE IF NOT EXISTS inbox (
  channel TEXT NOT NULL, account_id TEXT NOT NULL, event_id TEXT NOT NULL,
  digest TEXT NOT NULL, result TEXT NOT NULL,

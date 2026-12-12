@@ -106,6 +106,32 @@ class NativeStaffRouteTests(unittest.TestCase):
         self.assertIn("Telegram 已确认发送", self.feishu.receipts[0][1])
         self.assertNotIn("sendMessage", self.api.calls)
 
+    def test_business_echo_matches_only_confirmed_native_receipt(self):
+        self.service.language.detect = lambda text, fallback: fallback
+        self.service.telegram.policy.apply_connection(self.api.call("getBusinessConnection", {}))
+        self.native.result = NativeTextReceipt(6, 71, 407 << 20)
+        self.event()
+        self.service.drain()
+
+        def owner_update(update_id, wire_id):
+            events = self.service.telegram.policy.parse({
+                "update_id": update_id, "business_message": {
+                    "message_id": wire_id, "business_connection_id": "conn", "date": 200003,
+                    "chat": {"type": "private", "id": 71},
+                    "from": {"id": 6, "is_bot": False}, "text": "Привет",
+                },
+            })
+            event, = events
+            return self.service.receive_telegram(event)["status"]
+
+        self.assertEqual(owner_update(123, 407), "native_owner_echo")
+        self.service.drain()
+        self.assertEqual(len(self.feishu.receipts), 1)
+        self.assertEqual(owner_update(124, 408), "owner_mirrored")
+        self.service.drain()
+        self.assertEqual(len(self.feishu.receipts), 2)
+        self.assertEqual(len(self.native.calls), 1)
+
     def test_disabled_wrong_staff_or_room_submit_zero(self):
         self.assertIsNone(self.event(chat_id="elsewhere"))
         with self.assertRaisesRegex(ChannelError, "native_send_forbidden"):

@@ -217,6 +217,17 @@ class PersonalBridge(Service):
         if conv is None or not conv["last_customer_at"]:
             return {"status": "owner_unbound"}
         cid = conv["id"]
+        # The Bot API uses the server message ID; TDLib encodes the same
+        # permanent ID in the high bits. A confirmed receipt for this exact
+        # conversation suppresses only its own echo, never by text or time.
+        if (event.message_id.isascii() and event.message_id.isdecimal()
+                and len(event.message_id) <= 10):
+            bot_api_id = int(event.message_id)
+            if 0 < bot_api_id < 2**31 and db.execute(
+                    """SELECT 1 FROM outbox WHERE conversation_id=? AND channel='telegram_native'
+                    AND operation='send' AND status='sent' AND external_id=?""",
+                    (cid, "tdlib:" + str(bot_api_id << 20))).fetchone():
+                return {"status": "native_owner_echo", "conversation_id": cid}
         duplicate = db.execute("""SELECT 1 FROM messages WHERE conversation_id=? AND
             source_channel='telegram' AND source_id=?""", (cid, event.message_id)).fetchone()
         if not duplicate:

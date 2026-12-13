@@ -1,13 +1,17 @@
 """Managed Telegram acceptance through the business poller and Feishu adapter."""
 
+from dataclasses import replace
 from datetime import datetime
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 from omni_service.intake import Intake
 from omni_service.models import ChannelError
-from omni_service.personal_runner import PersonalBridge
+from omni_service.personal_runner import PersonalBridge, _native_settings
+from omni_service.telegram_account_send import NativeTextReceipt
 from test_personal_runner import TelegramFixture, recall, staff
 
 
@@ -64,11 +68,11 @@ class ManagedBridgeAcceptance(unittest.TestCase):
         self.bridge = self.open_bridge([20, 30])
         self.addCleanup(lambda: self.bridge.close())
 
-    def open_bridge(self, peers):
+    def open_bridge(self, peers, **kwargs):
         return PersonalBridge(self.path, self.telegram, self.feishu, owner=10, peer_ids=peers,
                               connection_id="c1", bot_id=88, clock=lambda: self.now,
                               intake=Intake(lambda _text, _fields: {}, simulated=True),
-                              intake_enabled=True, approval_intake=True)
+                              intake_enabled=True, approval_intake=True, **kwargs)
 
     def intake(self):
         for event in self.bridge.telegram.poll(timeout=0):
@@ -79,6 +83,51 @@ class ManagedBridgeAcceptance(unittest.TestCase):
     def conversations(self):
         return {row["chat_id"]: self.bridge.get_conversation(row["id"])
                 for row in self.bridge.list_conversations()}
+
+    def test_native_scope_from_config_reopens_managed_room_for_plain_staff_text(self):
+        self.telegram.update(1, "Hello", first_name="Alpha")
+        self.intake()
+        room = self.conversations()["20"]["room_id"]
+        self.assertEqual(len(self.feishu.create_requests), 1)
+        self.bridge.close()
+        self.now = 1000 + 86401
+        config = dict(enabled=True, peer_id=20, room_id=room, staff_id="ou_allowed",
+                      api_id_env="TEST_NATIVE_ID", api_hash_env="TEST_NATIVE_HASH",
+                      database_key_env="TEST_NATIVE_KEY", library="/unused/libtdjson.so",
+                      sha256="a" * 64, profile="/unused")
+        with patch.dict(os.environ, TEST_NATIVE_ID="123", TEST_NATIVE_HASH="a" * 32,
+                        TEST_NATIVE_KEY="b" * 64):
+            options, scope, _ = _native_settings(config, owner=10, peers=[20, 30],
+                                                  app_id=self.feishu.app_id,
+                                                  staff_ids=self.feishu.staff_ids, room=None)
+        self.assertEqual(options["scope"].peer_id, 20)
+        sender = Mock()
+        sender.send.return_value = NativeTextReceipt(10, 20, 407)
+        self.feishu.group_members = lambda chat_id: self.feishu.groups[chat_id]["users"]
+        self.bridge = self.open_bridge([20, 30], native_sender=sender, native_scope=scope)
+        self.assertIsNone(self.bridge.receive_feishu(staff("Synthetic", mid="imposter", who="ou_other", room=room)))
+        self.assertIsNone(self.bridge.receive_feishu(staff("Synthetic", mid="wrong_room", room="oc_other")))
+        with self.bridge.store.transaction() as db:
+            db.execute("UPDATE conversations SET chat_id='30', user_id='30' WHERE room_id=?", (room,))
+        with self.assertRaisesRegex(ChannelError, "native_send_forbidden"):
+            self.bridge.receive_feishu(staff("Synthetic", mid="wrong_peer", room=room))
+        sender.send.assert_not_called()
+        with self.bridge.store.transaction() as db:
+            db.execute("UPDATE conversations SET chat_id='20', user_id='20' WHERE room_id=?", (room,))
+        sent_before = len(self.telegram.sent)
+        event = replace(staff("您好，我来帮您处理。", mid="native_ok", room=room), timestamp=self.now)
+        status = self.bridge.receive_feishu(event)
+        self.assertEqual(status["status"], "queued")
+        self.bridge.drain()
+        sender.send.assert_called_once()
+        self.assertEqual(sender.send.call_args.args[0], 20)
+        self.assertEqual(len(self.telegram.sent), sent_before)
+        self.assertEqual(len(self.feishu.create_requests), 1)
+        row = self.bridge.store.db.execute(
+            "SELECT status,external_id FROM outbox WHERE channel='telegram_native'").fetchone()
+        self.assertEqual(tuple(row), ("sent", "tdlib:407"))
+        receipts = [target for target, body, _, _ in self.feishu.sent if "Telegram 已确认发送" in body]
+        self.assertEqual(receipts, [room])
 
     def test_two_isolated_groups_require_same_room_and_exact_version_approval(self):
         self.telegram.update(1, "Owner before customer", sender=10)

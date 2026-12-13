@@ -58,7 +58,11 @@ class PersonalBridge(Service):
                              or kwargs.get("intake_enabled") is not True or kwargs.get("intake") is None):
             raise ChannelError("invalid_intake_config")
         self._native_sender = native_sender
-        self._native_scope_keys = frozenset(native_scope)
+        # Telegram worker scopes use integer IDs; the bridge stores chat IDs as text.
+        self._native_scope_keys = frozenset(
+            (room, str(peer_id) if type(peer_id) is int else peer_id, actor)
+            for room, peer_id, actor in native_scope
+        )
         self._native_scope_rooms = frozenset(room for room, _, _ in self._native_scope_keys)
         self.api = api
         self.feishu = feishu

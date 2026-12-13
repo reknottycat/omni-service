@@ -2,7 +2,8 @@ import contextlib
 import io
 import json
 import unittest
-from unittest.mock import patch
+from threading import Lock
+from unittest.mock import Mock, patch
 
 from omni_service import onboarding, telegram_tdlib
 from omni_service.models import ChannelError
@@ -20,11 +21,23 @@ class Wire:
     def __init__(self, events):
         self.events = iter(events)
         self.sent = []
+        self.closed = False
+        # Function objects accept ctypes signatures just as the real ABI does.
+        self.td_create_client_id = Mock(return_value=3)
+        self.td_execute = Mock(return_value=b"{}")
+        self.td_send = Mock(side_effect=self._send)
+        self.td_receive = Mock(side_effect=self._receive)
 
-    def td_send(self, client, request):
-        self.sent.append(json.loads(request))
+    def _send(self, client, request):
+        assert client == 3
+        body = json.loads(request)
+        self.sent.append(body)
+        if body["@type"] == "close":
+            self.closed = True
 
-    def td_receive(self, timeout):
+    def _receive(self, timeout):
+        if self.closed:
+            return b'{"@client_id":3,"@type":"updateAuthorizationState","authorization_state":{"@type":"authorizationStateClosed"}}'
         try:
             event = next(self.events)
         except StopIteration:
@@ -34,20 +47,33 @@ class Wire:
 
 class ChallengeDelivery(unittest.TestCase):
     def verify(self, *events):
-        td = telegram_tdlib.TDLib.__new__(telegram_tdlib.TDLib)
-        td.client, td.sequence, td.authorization = 3, 0, None
-        td._lib = Wire(events)
-        try:
-            td.send_start_confirmed(bot_user_id=88, chat_id=88, parameter="fixture")
-        finally:
-            self.assertEqual(len(td._lib.sent), 1)
+        wire = Wire(events)
+        stack = Lock()
+        with (patch.object(telegram_tdlib.ctypes, "CDLL", return_value=wire),
+              patch.object(telegram_tdlib.TDLib, "_owner_lock", stack)):
+            td = telegram_tdlib.TDLib("fixture-tdjson")
+            try:
+                td.send_start_confirmed(bot_user_id=88, chat_id=88, parameter="fixture")
+            finally:
+                self.assertEqual([r["@type"] for r in wire.sent], ["sendBotStartMessage"])
+                if td._receiver_conflict:
+                    with self.assertRaisesRegex(ChannelError, "tdlib_receiver_restart_required"):
+                        td.close()
+                    self.assertTrue(stack.locked())
+                else:
+                    td.close()
+                    self.assertFalse(stack.locked())
 
     def pending(self):
         return {"@extra": 1, **message(123, sending_state={"@type": "messageSendingStatePending"})}
 
-    def test_waits_for_matching_success_and_ignores_other_chat_id_and_client(self):
+    def test_waits_for_matching_success_and_ignores_other_chat_and_pending_id(self):
         self.verify(self.pending(), update("Succeeded", chat=99), update("Succeeded", old=999),
-                    {**update("Failed"), "@client_id": 4}, update("Succeeded"))
+                    update("Succeeded"))
+
+    def test_foreign_client_receipt_fails_closed_even_before_a_matching_success(self):
+        with self.assertRaisesRegex(ChannelError, "tdlib_receiver_conflict"):
+            self.verify(self.pending(), {**update("Succeeded"), "@client_id": 4}, update("Succeeded"))
 
     def test_confirmation_before_the_rpc_response(self):
         self.verify(update("Succeeded"), self.pending())

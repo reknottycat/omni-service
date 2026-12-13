@@ -2,6 +2,8 @@
 
 import base64
 import ctypes
+from contextlib import contextmanager
+from functools import wraps
 from getpass import GetPassWarning, getpass
 import json
 import os
@@ -9,6 +11,7 @@ import re
 import secrets
 import stat
 from tempfile import TemporaryDirectory
+from threading import Lock, RLock
 import time
 import warnings
 
@@ -61,8 +64,30 @@ def _validate_application(api_id, api_hash):
     return api_id, api_hash
 
 
+def _serialized(method):
+    @wraps(method)
+    def call_owned(self, *args, **kwargs):
+        with self._reader_lock:
+            if self._in_update:
+                raise ChannelError("tdlib_update_reentrant")
+            return method(self, *args, **kwargs)
+    return call_owned
+
+
 class TDLib:
-    def __init__(self, library):
+    # The modern C interface has one process-wide receive queue, including
+    # callers that loaded the same library through different paths.
+    _owner_lock = Lock()
+
+    def __init__(self, library, *, native_updates=None):
+        if native_updates is not None and not callable(native_updates):
+            raise ChannelError("tdlib_invalid_update_sink")
+        self._native_updates = native_updates
+        self._reader_lock = RLock()
+        self._owns_receiver = False
+        self._in_update = False
+        self._receiver_conflict = False
+
         try:
             self._lib = ctypes.CDLL(str(library))
             self._lib.td_create_client_id.argtypes = []
@@ -75,32 +100,86 @@ class TDLib:
             self._lib.td_execute.restype = ctypes.c_char_p
         except (OSError, AttributeError):
             raise ChannelError("tdlib_unavailable") from None
-        self._lib.td_execute(b'{"@type":"setLogVerbosityLevel","new_verbosity_level":0}')
-        self.client = self._lib.td_create_client_id()
+        if not TDLib._owner_lock.acquire(blocking=False):
+            raise ChannelError("tdlib_receiver_busy")
+        self._owns_receiver = True
+        try:
+            self._lib.td_execute(b'{"@type":"setLogVerbosityLevel","new_verbosity_level":0}')
+            self.client = self._lib.td_create_client_id()
+        except BaseException:
+            # Creation may have allocated a native client. Do not reassign
+            # process ownership after an ambiguous ABI failure.
+            self._receiver_conflict = True
+            raise
         self.sequence = 0
         self.authorization = None
 
+    @contextmanager
+    def native_receive(self, *, timeout):
+        # Hold across getMe, getChat, the RPC and matching send confirmation,
+        # not merely until sendMessage returns its initially pending object.
+        if self._native_updates is None:
+            raise ChannelError("tdlib_native_session_required")
+        if not self._reader_lock.acquire(timeout=timeout):
+            raise ChannelError("tdlib_receiver_busy")
+        try:
+            if (not self._owns_receiver or self._receiver_conflict or self._in_update
+                    or (self.authorization or {}).get("@type") != "authorizationStateReady"):
+                raise ChannelError("tdlib_native_session_not_ready")
+            yield
+        finally:
+            self._reader_lock.release()
+
+    @_serialized
     def _receive(self, deadline):
+        if not self._owns_receiver or self._receiver_conflict:
+            raise ChannelError("tdlib_no_receive_owner")
         while (remaining := deadline - time.monotonic()) > 0:
             raw = self._lib.td_receive(min(1.0, remaining))
             if not raw:
                 continue
-            event = json.loads(raw)
-            if event.get("@client_id") != self.client:
-                continue
+            try:
+                event = json.loads(raw)
+            except (ValueError, TypeError):
+                self._receiver_conflict = True
+                raise ChannelError("tdlib_invalid_event") from None
+            if (not isinstance(event, dict) or type(event.get("@client_id")) is not int
+                    or event["@client_id"] != self.client):
+                # Unexpected second unmanaged client: do not silently swallow
+                # updates and continue to report trustworthy send receipts.
+                self._receiver_conflict = True
+                raise ChannelError("tdlib_receiver_conflict")
             if event.get("@type") == "updateAuthorizationState":
                 self.authorization = event["authorization_state"]
+            if self._native_updates is not None and "@extra" not in event:
+                self._in_update = True
+                try:
+                    self._native_updates(event)
+                except Exception:
+                    self._receiver_conflict = True
+                    raise ChannelError("tdlib_update_sink_failed") from None
+                finally:
+                    self._in_update = False
             return event
         raise ChannelError("tdlib_timeout")
 
+    @_serialized
     def call(self, method, *, timeout=30, allow_missing=False, on_update=None, **fields):
+        if not self._owns_receiver or self._receiver_conflict:
+            raise ChannelError("tdlib_no_receive_owner")
+        if "@extra" in fields or "@type" in fields or "@client_id" in fields:
+            raise ChannelError("tdlib_invalid_request_fields")
         self.sequence += 1
-        request = {"@type": method, "@extra": self.sequence, **fields}
+        expected = self.sequence
+        request = {"@type": method, "@extra": expected, **fields}
         self._lib.td_send(self.client, json.dumps(request).encode())
         deadline = time.monotonic() + timeout
         while True:
             event = self._receive(deadline)
-            if event.get("@extra") != self.sequence:
+            if (method in ("close", "logOut")
+                    and (self.authorization or {}).get("@type") == "authorizationStateClosed"):
+                return {"@type": "ok"}
+            if type(event.get("@extra")) is not int or event["@extra"] != expected:
                 if on_update is not None and "@extra" not in event:
                     on_update(event)
                 continue
@@ -112,6 +191,8 @@ class TDLib:
             return event
 
     def send_start_confirmed(self, *, bot_user_id, chat_id, parameter, timeout=30):
+        if getattr(self, "_native_updates", None) is not None:
+            raise ChannelError("tdlib_setup_session_required")
         deadline = time.monotonic() + timeout
         early = []
 
@@ -170,25 +251,33 @@ class TDLib:
                 raise ChannelError("telegram_setup_send_failed") from None
             raise
 
+    @_serialized
     def next_state(self, previous=None, *, timeout=30):
         deadline = time.monotonic() + timeout
         while self.authorization is None or self.authorization == previous:
             self._receive(deadline)
         return self.authorization
 
+    @_serialized
     def close(self):
-        if self.authorization and self.authorization.get("@type") == "authorizationStateClosed":
+        if not self._owns_receiver:
             return
-        ready = self.authorization and self.authorization.get("@type") == "authorizationStateReady"
-        if ready:
-            try:
-                self.call("logOut", timeout=15)
+        if self._receiver_conflict:
+            raise ChannelError("tdlib_receiver_restart_required")
+        if (self.authorization or {}).get("@type") != "authorizationStateClosed":
+            ready = (self.authorization or {}).get("@type") == "authorizationStateReady"
+            if ready and self._native_updates is None:
+                try:
+                    self.call("logOut", timeout=15)
+                    self._wait_closed()
+                except ChannelError:
+                    print("Telegram 临时会话未确认退出。请在 Telegram「设备」中检查 OmniService setup 会话。", flush=True)
+            if (self.authorization or {}).get("@type") != "authorizationStateClosed":
+                # A native account session is never logged out automatically.
+                self.call("close", timeout=10)
                 self._wait_closed()
-                return
-            except ChannelError:
-                print("Telegram 临时会话未确认退出。请在 Telegram「设备」中检查 OmniService setup 会话。", flush=True)
-        self.call("close", timeout=10)
-        self._wait_closed()
+        self._owns_receiver = False
+        TDLib._owner_lock.release()
 
     def _wait_closed(self):
         deadline = time.monotonic() + 15

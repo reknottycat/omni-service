@@ -441,7 +441,8 @@ function renderConversations() {
         const list = node('ul', 'list');
         for (const msg of data.messages) {
           const item = node('li');
-          const direction = msg.direction === 'inbound' ? '客户 → 飞书' : '客服/AI → 客户';
+          const direction = msg.direction === 'inbound' ? '客户 → 飞书' :
+            msg.source_channel === 'telegram' ? 'Telegram → 飞书' : '客服/AI → 客户';
           item.append(node('strong', '', direction + ' · ' + msg.source_channel + ' · 发起者 ' + msg.author_id),
             node('div', 'muted', new Date(msg.created_at * 1000).toLocaleString() +
               ' · 原消息 ' + msg.source_id + ' · 系统消息 ' + msg.id + ' · ' + msg.status +

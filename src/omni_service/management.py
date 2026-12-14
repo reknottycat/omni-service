@@ -218,8 +218,17 @@ class Management:
             for row in rows:
                 steps = db.execute('''SELECT id, channel, operation, status, attempts,
                                               last_error, external_id
-                                       FROM outbox WHERE conversation_id=? AND message_id=?
-                                       ORDER BY id''', (cid, row['id']))
+                                       FROM outbox
+                                       WHERE conversation_id=? AND (
+                                           message_id=? OR (
+                                               message_id IS NULL AND channel='feishu'
+                                               AND operation_key IN (?, ?, ?, ?, ?)
+                                           )
+                                       )
+                                       ORDER BY id''',
+                                   (cid, row['id'], 'owner:' + row['id'],
+                                    'media-caption:' + row['id'], 'history-ai:' + row['id'],
+                                    'delete-ai-history:' + row['id'], 'staff-sent:' + row['id']))
                 route = db.execute('''SELECT channel,account_id,chat_id,user_id,room_id
                                       FROM message_routes WHERE message_id=?''', (row['id'],)).fetchone()
                 messages.append({**dict(row), 'route_at_capture': dict(route) if route is not None else None,
